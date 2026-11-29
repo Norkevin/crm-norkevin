@@ -32,6 +32,25 @@ sys.path.insert(0, REPO_ROOT)
 _TMP_DATA_DIR = None
 
 
+@pytest.fixture
+def teams_clock(monkeypatch):
+    """Use the same instant for the fixed November weddings and their invitations."""
+    from datetime import datetime, timezone
+    from src import teams, teams_calendar, teams_calendar_routes, teams_features, teams_mail, teams_portal
+
+    class Clock(datetime):
+        instant = datetime(2026, 10, 13, 16, tzinfo=timezone.utc)
+
+        @classmethod
+        def now(cls, tz=None):
+            local = cls.instant.astimezone(tz)
+            return local if tz is not None else local.replace(tzinfo=None)
+
+    for module in (teams, teams_calendar, teams_calendar_routes, teams_features, teams_mail, teams_portal):
+        monkeypatch.setattr(module, 'datetime', Clock)
+    return Clock
+
+
 def pytest_configure(config):
     """Corre antes de que pytest coleccione (importe) ningun archivo de
     test, garantizando que CRM_DATA_DIR ya apunta al directorio aislado sin

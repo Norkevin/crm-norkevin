@@ -679,13 +679,13 @@ def test_revising_coverage_role_requires_reconfirmation_and_keeps_prior_terms(te
     with pytest.raises(TeamsError): respond(teams,person,a)
 
 
-def test_workflow_missing_call_sheet_blocks_without_notice_duplicates(teams):
-    from datetime import datetime, timedelta
+def test_workflow_missing_call_sheet_blocks_without_notice_duplicates(teams, teams_clock):
+    from datetime import timedelta
     from src.teams import LOCAL_ZONE
     person = member(teams); a = publish(teams,assignment(teams,person))
     with teams.transaction() as db:
         task = next(t for t in teams.records(db,'brand-a','task') if t['purpose']=='call_sheet')
-        task['due'] = (datetime.now(LOCAL_ZONE)-timedelta(minutes=1)).isoformat()
+        task['due'] = (teams_clock.now(LOCAL_ZONE)-timedelta(minutes=1)).isoformat()
         teams.save(db,'brand-a','task',task)
     run(teams,'workflow_prepare')
     assert next(t for t in records(teams,'task') if t['purpose']=='call_sheet')['status'] == 'bloqueada'
@@ -1039,7 +1039,7 @@ def test_bodas_views_use_event_dates_and_leave_crm_states_and_financial_history_
         template_rendered.disconnect(capture, application)
 
 
-def test_classification_is_reversible_persistent_and_preserves_finances_and_crm(web):
+def test_classification_is_reversible_persistent_and_preserves_finances_and_crm(web, teams_clock):
     application, owner, storage = web
     store = application.extensions['teams']; person = member(store)
     a = publish(store, assignment(store, person)); respond(store, person, a)
@@ -1241,8 +1241,9 @@ def test_legacy_undated_and_overpaid_movements_remain_visible_without_invented_d
 
 
 
-def test_calendar_owner_can_send_individually_bulk_schedule_and_cancel_without_sending_in_tests(web,monkeypatch):
-    from datetime import datetime,timedelta
+def test_calendar_owner_can_send_individually_bulk_schedule_and_cancel_without_sending_in_tests(web,monkeypatch,teams_clock):
+    from datetime import timedelta
+    from src.teams import LOCAL_ZONE
     from src import google_calendar
     application,owner,storage=web
     application.config.update(FLOW_TEAMS_LOCAL=False,FLOW_TEAMS_ENABLED=True)
@@ -1258,7 +1259,9 @@ def test_calendar_owner_can_send_individually_bulk_schedule_and_cancel_without_s
     assert post(invite='individual',assignment_id='foreign').status_code==400
     assert post(invite='individual',assignment_id=a['id']).status_code==200
     assert {r['identity'] for r in records(store,'calendar_sync')}=={'job:job-1','assignment:'+a['id']}
-    future=(datetime.now()+timedelta(days=1)).strftime('%Y-%m-%dT%H:%M')
+    tomorrow = teams_clock.now(LOCAL_ZONE) + timedelta(days=1)
+    future = tomorrow.strftime('%Y-%m-%dT%H:%M')
+    assert post(invite='all', send_at=a['end'][:16]).status_code == 400
     assert post(invite='all',send_at=future).status_code==200
     scheduled=next(r for r in records(store,'calendar_sync') if r['identity']=='assignment:'+a['id'])
     response=owner.post('/api/teams/calendar/cancel-scheduled',headers={'X-Teams-CSRF':'csrf'},json={'id':scheduled['id'],'version':scheduled['version']})
@@ -1297,7 +1300,9 @@ def test_calendar_retry_failed_only_requeues_owner_weddings_and_preserves_schedu
     assert records(store,'calendar_sync','brand-b')==foreign
 
 
-def test_calendar_document_link_only_opens_authorized_current_document_and_never_binds_portal_session(web):
+@pytest.mark.parametrize('end_access', ['expiry', 'revocation'])
+def test_calendar_document_link_only_opens_authorized_current_document_and_never_binds_portal_session(web, teams_clock, end_access):
+    from datetime import datetime, timedelta
     from zoneinfo import ZoneInfo
     from src.teams_calendar import events
     from urllib.parse import urlsplit
@@ -1317,7 +1322,13 @@ def test_calendar_document_link_only_opens_authorized_current_document_and_never
     with anonymous.session_transaction() as state:assert not state.get('teams_member_id')
     assert anonymous.get('/teams-portal').status_code==302
     assert anonymous.get(path+'tampered').status_code==404
-    run(store,'member_revoke',id=person['id'],version=person['version'])
+    if end_access == 'expiry':
+        cutoff = datetime.fromisoformat(a['end']) + timedelta(days=7)
+        teams_clock.instant = cutoff - timedelta(seconds=1)
+        assert anonymous.get(path).status_code == 200
+        teams_clock.instant = cutoff
+    else:
+        run(store,'member_revoke',id=person['id'],version=person['version'])
     assert anonymous.get(path).status_code==404
 
 
@@ -1613,7 +1624,37 @@ def test_portal_wedding_scope_filters_documents_payments_tasks_and_summary(web):
     assert first['id'] in calendar and second['id'] not in calendar
 
 
-def test_portal_agenda_lists_all_authorized_weddings_and_navigates_reserved_dates(web):
+@pytest.mark.parametrize('reservation', ['travel', 'multiday'])
+def test_portal_orders_ongoing_reservation_before_later_wedding(web, teams_clock, reservation):
+    from datetime import datetime, timedelta
+    from flask import session
+    from src.teams import LOCAL_ZONE
+
+    application, owner, crm = web
+    store = application.extensions['teams']
+    person = member(store)
+    publish(store, assignment(store, person))
+    publish(store, assignment(store, person, job='job-2', start='2026-12-01T13:00', end='2026-12-01T22:00'))
+    if reservation == 'travel':
+        run(store, 'travel', job_id='job-1', version=0, enabled=True, departure='2026-11-13', return_date='2026-11-15')
+    else:
+        with application.test_request_context('/'):
+            session['tenant_id'] = 'brand-a'
+            crm.upsert('jobs', dict(crm.get('jobs', 'job-1'), end_date='2026-11-15'))
+
+    worker = member_client(application, owner, person)
+    teams_clock.instant = datetime(2026, 11, 15, 23, 59, tzinfo=LOCAL_ZONE)
+
+    def agenda_order():
+        weddings = worker.get('/teams-portal/summary?year=all').get_json()['wedding_options']
+        return [wedding['id'] for wedding in weddings]
+
+    assert agenda_order() == ['job-1', 'job-2']
+    teams_clock.instant += timedelta(minutes=1)
+    assert agenda_order() == ['job-2', 'job-1']
+
+
+def test_portal_agenda_lists_all_authorized_weddings_and_navigates_reserved_dates(web, teams_clock):
     from src.teams_portal import wedding_agenda
     application, owner, storage = web
     store = application.extensions['teams']
