@@ -19,8 +19,9 @@ class WarningButtons(HTMLParser):
         super().__init__(); self.buttons = []
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
-        if tag == 'button' and (attrs.get('onclick') or '').startswith('openDateConflict'):
-            args = attrs['onclick'][len('openDateConflict(event, '):-1]
+        handler = attrs.get('onclick') or ''
+        if tag == 'button' and handler.startswith(('openDateConflict(event, ', 'openLeadDateConflict(event, ')):
+            args = handler.split('(event, ', 1)[1][:-1]
             self.buttons.append((attrs, json.loads('[' + args + ']')))
 
 
@@ -42,6 +43,22 @@ def test_lead_warning_explains_block_and_links_to_calendar(booking):
     crm, client, lead, *_ = booking
     block = client.post('/api/calendar/events', json={'type':'block','date':'2027-05-15','title':'Descanso personal'}).json['event']
     parser = WarningButtons(); parser.feed(client.get('/leads').get_data(as_text=True))
-    _, (_, items) = next(row for row in parser.buttons if row[1][0] == lead['nombre'])
+    _, (_, items, _, _) = next(row for row in parser.buttons if row[1][0] == lead['nombre'])
     assert any(item['type'] == 'block' and item['name'] == 'Descanso personal' and item['url'] == '/calendar?year=2027&month=5' for item in items)
     crm.store.delete('calendar', block['id'])
+
+
+def test_lead_date_warning_shares_peers_and_excludes_repeat_inquiries(booking):
+    crm, client, lead, *_ = booking
+    repeated = dict(lead, id=lead['id'] + '-repeat')
+    other = dict(lead, id=lead['id'] + '-other', nombre='Otra pareja', email='other@example.invalid')
+    crm.store.upsert('leads', repeated)
+    crm.store.upsert('leads', other)
+    html = client.get('/leads').get_data(as_text=True)
+    parser = WarningButtons()
+    parser.feed(html)
+    _, (_, _, day, excluded) = next(row for row in parser.buttons
+                                     if row[1][0] == lead['nombre'] and lead['id'] in row[1][3])
+    peers, _ = json.JSONDecoder().raw_decode(html.split('var conflictPeers = ', 1)[1])
+    assert set(excluded) == {lead['id'], repeated['id']}
+    assert [item['url'] for key, item in peers[day].items() if key not in excluded] == ['/leads/' + other['id']]

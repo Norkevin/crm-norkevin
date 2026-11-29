@@ -189,3 +189,15 @@
 .lead-detail .lead-intake dt { margin-bottom: 4px; font-size: 12px; color: var(--sn-muted); }
 .lead-detail .lead-intake dd { margin: 0; font-size: 14px; overflow-wrap: anywhere; white-space: pre-wrap; }
 .lead-detail .lead-repeat-list .lead-intake { margin: 16px 0; padding: 0; border: 0; }
+
+/* Mobile panels are present at first paint. Desktop keeps its two-column workspace. */
+@media (min-width: 761px) {
+  .job-detail .m-jobtabs { display: none; }
+}
+@media (max-width: 760px) {
+  .job-detail:not([data-mobile-tab="workflow"]) .job-workflow,
+  .job-detail[data-mobile-tab="workflow"] .job-records,
+  .job-detail[data-mobile-tab="archivos"] .job-payment-summary,
+  .job-detail:not([data-mobile-tab="resumen"]) .job-records > :is(.entity-card, .job-mail, .ft-panel),
+  .job-detail[data-mobile-tab="resumen"] .job-records > :is(.job-doc-heading, .sn-tabs, .sn-tab-panel) { display: none; }
+}

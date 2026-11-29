@@ -1,5 +1,5 @@
 <dialog id="due-date-modal" class="modal-content" aria-labelledby="due-date-title" style="width:min(420px,94vw);margin:auto;border:1px solid var(--sn-line);color:var(--sn-ink);background:var(--sn-white);">
-  <h2 class="modal-title" id="due-date-title">Editar fecha de pago</h2>
+  <h2 class="modal-title" id="due-date-title" tabindex="-1" autofocus>Editar fecha de pago</h2>
   <p class="sn-muted">Adelanta o pospone esta cuota. El monto y las demás cuotas se conservan.</p>
   <form onsubmit="submitDueDate(event)">
     <input type="hidden" id="due-date-payment-id">
@@ -20,7 +20,6 @@ function openEditDueDate(paymentId, currentDate) {
   document.getElementById('due-date-value').value = currentDate || '';
   document.getElementById('due-date-error').textContent = '';
   document.getElementById('due-date-modal').showModal();
-  document.getElementById('due-date-value').focus();
 }
 async function submitDueDate(event) {
   event.preventDefault();

@@ -2,10 +2,14 @@
 {% block title %}{{ job.nombre }} · {{ current_tenant.name }} CRM{% endblock %}
 {% block header %}{{ job.nombre }}{% endblock %}
 
+{% block head_styles %}
+<link rel="stylesheet" href="{{ url_for('static', filename='lead-detail.css', v='20261129-job-tabs') }}">
+{% endblock %}
 {% block content %}
 {% set source_quotes=(job.studio_ninja_service_documents or [])|selectattr('kind','equalto','quote')|list %}
-<link rel="stylesheet" href="{{ url_for('static', filename='lead-detail.css', v='20261019-records') }}">
-<section class="sn-page-wide lead-detail job-detail">
+{% set requested_tab = request.args.get('tab') if request is defined else '' %}
+{% set mobile_tab = 'archivos' if requested_tab == 'contracts' else requested_tab if requested_tab in ['pagos', 'workflow', 'archivos'] else 'resumen' %}
+<section class="sn-page-wide lead-detail job-detail" data-mobile-tab="{{ mobile_tab }}">
   <nav class="lead-breadcrumb" aria-label="Ruta de navegación"><a href="/jobs">← Trabajos</a><span>/</span><span>Detalle del trabajo</span></nav>
   <header class="lead-hero">
     <div class="lead-hero-top">
@@ -78,6 +82,11 @@
   </section>
   {% if lead %}{% include '_lead_meetings.html' %}{% endif %}
 
+  <nav class="m-jobtabs" aria-label="Secciones del trabajo">
+    {% for key, label in [('resumen', 'Resumen'), ('workflow', 'Workflow'), ('pagos', 'Pagos'), ('archivos', 'Documentos')] %}
+    <button type="button" class="m-jobtab{% if mobile_tab == key %} active{% endif %}" data-tab="{{ key }}" aria-pressed="{{ 'true' if mobile_tab == key else 'false' }}">{{ label }}</button>
+    {% endfor %}
+  </nav>
   <div class="lead-workspace job-workspace">
     <aside class="lead-workflow-panel job-workflow" id="job-workflow" data-workflow-live="steps" aria-labelledby="job-workflow-title">
       {% if linked_coverages %}
@@ -247,15 +256,15 @@
 
       <div class="lead-section-heading job-doc-heading"><div><h2>Documentos</h2><p>Cotizaciones, contratos y archivos del trabajo.</p></div></div>
       <div class="sn-tabs" id="job-detail-tabs-nav">
-        <button class="sn-tab active" data-tab-target="invoices" onclick="switchTab(this,'job-detail-tabs')">Facturas <span class="sn-tab-count">{{ invoice_groups|length }}</span></button>
-        <button class="sn-tab" data-tab-target="quotes" onclick="switchTab(this,'job-detail-tabs')">Cotizaciones <span class="sn-tab-count">{{ (quotes|length) + (source_quotes|length) }}</span></button>
-        <button class="sn-tab" data-tab-target="contracts" onclick="switchTab(this,'job-detail-tabs')">Contratos <span class="sn-tab-count">{{ contracts|length }}</span></button>
+        <button class="sn-tab{% if requested_tab not in ['contracts','archivos'] %} active{% endif %}" data-tab-target="invoices" onclick="switchTab(this,'job-detail-tabs')">Facturas <span class="sn-tab-count">{{ invoice_groups|length }}</span></button>
+        <button class="sn-tab{% if requested_tab == 'archivos' %} active{% endif %}" data-tab-target="quotes" onclick="switchTab(this,'job-detail-tabs')">Cotizaciones <span class="sn-tab-count">{{ (quotes|length) + (source_quotes|length) }}</span></button>
+        <button class="sn-tab{% if requested_tab == 'contracts' %} active{% endif %}" data-tab-target="contracts" onclick="switchTab(this,'job-detail-tabs')">Contratos <span class="sn-tab-count">{{ contracts|length }}</span></button>
         <button class="sn-tab" data-tab-target="questionnaires" onclick="switchTab(this,'job-detail-tabs')">Cuestionarios <span class="sn-tab-count">{{ questionnaires|length }}</span></button>
         <button class="sn-tab" data-tab-target="files" onclick="switchTab(this,'job-detail-tabs')">Archivos <span class="sn-tab-count">{{ files|length }}</span></button>
         <button class="sn-tab" data-tab-target="notes" onclick="switchTab(this,'job-detail-tabs')">Notas</button>
       </div>
 
-      <div class="sn-tab-panel active" data-tab-panel="invoices" data-tab-group="job-detail-tabs">
+      <div class="sn-tab-panel{% if requested_tab not in ['contracts','archivos'] %} active{% endif %}" data-tab-panel="invoices" data-tab-group="job-detail-tabs">
 
 
       <div class="sn-card wide">
@@ -332,7 +341,7 @@
       </div>
       </div>
 
-      <div class="sn-tab-panel" data-tab-panel="quotes" data-tab-group="job-detail-tabs">
+      <div class="sn-tab-panel{% if requested_tab == 'archivos' %} active{% endif %}" data-tab-panel="quotes" data-tab-group="job-detail-tabs">
       <div class="sn-card wide">
         <div class="sn-card-head">
           <div class="sn-card-title">
@@ -370,7 +379,7 @@
       </div>
       </div>
 
-      <div class="sn-tab-panel" id="job-contracts" data-tab-panel="contracts" data-tab-group="job-detail-tabs">
+      <div class="sn-tab-panel{% if requested_tab == 'contracts' %} active{% endif %}" id="job-contracts" data-tab-panel="contracts" data-tab-group="job-detail-tabs">
       <div class="sn-card wide">
         <div class="sn-card-head">
           <div class="sn-card-title">
@@ -920,27 +929,25 @@ Quedo a tu disposición para cualquier consulta adicional.</textarea>
   </div>
 </div>
 
-<div class="modal-overlay" id="payment-modal">
-  <div class="modal-content" style="width:min(420px,100%);">
-    <button type="button" class="modal-close" onclick="closeModal('payment-modal')" aria-label="Cerrar">x</button>
-    <h2 class="modal-title">Registrar pago</h2>
-    <form onsubmit="submitRecordPayment(event)">
-      <input type="hidden" id="payment-id">
-      <div class="form-group">
-        <label class="form-label">Monto*</label>
-        <input class="form-input" id="payment-amount" type="number" step="0.01" required>
-      </div>
-      <div class="form-group">
-        <label class="form-label">Fecha del pago*</label>
-        <input class="form-input" id="payment-date" type="date" required>
-      </div>
-      <div class="sn-actions" style="justify-content:flex-start;">
-        <button class="sn-btn sn-btn-primary" type="submit">Guardar pago</button>
-        <button class="sn-btn" type="button" onclick="closeModal('payment-modal')">Cancelar</button>
-      </div>
-    </form>
-  </div>
-</div>
+<dialog class="modal-content received-payment-dialog" id="payment-modal" aria-labelledby="received-payment-title">
+  <button type="button" class="modal-close" onclick="document.getElementById('payment-modal').close()" aria-label="Cerrar">x</button>
+  <h2 class="modal-title" id="received-payment-title" tabindex="-1" autofocus>Registrar pago</h2>
+  <form onsubmit="submitRecordPayment(event)">
+    <input type="hidden" id="payment-id">
+    <div class="form-group">
+      <label class="form-label" for="payment-amount">Monto*</label>
+      <input class="form-input" id="payment-amount" type="number" min="0.01" step="0.01" required>
+    </div>
+    <div class="form-group">
+      <label class="form-label" for="payment-date">Fecha del pago*</label>
+      <input class="form-input" id="payment-date" type="date" required>
+    </div>
+    <div class="sn-actions" style="justify-content:flex-start;">
+      <button class="sn-btn sn-btn-primary" type="submit">Guardar pago</button>
+      <button class="sn-btn" type="button" onclick="document.getElementById('payment-modal').close()">Cancelar</button>
+    </div>
+  </form>
+</dialog>
 
 {% include "_mail_details.html" %}
 
@@ -1273,19 +1280,11 @@ function openRecordPayment(id, amount) {
   document.getElementById('payment-id').value = id;
   document.getElementById('payment-amount').value = Number(amount || 0).toFixed(2);
   document.getElementById('payment-date').value = flowToday();
-  openModal('payment-modal');
+  document.getElementById('payment-modal').showModal();
 }
 function submitRecordPayment(event) {
-  event.preventDefault();
-  // Se manda el monto recibido para el JOB completo, no una cuota
-  // especifica -- el backend lo reparte solo entre las cuotas pendientes
-  // en orden (llena la mas vieja, el resto pasa a la siguiente).
-  apiPost('/api/jobs/' + JOB_ID + '/record-payment', {
-    amount: document.getElementById('payment-amount').value,
-    fecha_pago: document.getElementById('payment-date').value
-  })
-    .then(function() { flashToast('Pago registrado', 'success'); setTimeout(function(){ location.reload(); }, 500); })
-    .catch(function(err) { flashToast(err.message, 'error'); });
+  return saveReceivedPayment(event, JOB_ID, null,
+    document.getElementById('payment-amount').value, document.getElementById('payment-date').value);
 }
 function sendQuote(id) { reviewDocumentEmail('quote', id); }
 function sendContract(id) { reviewDocumentEmail('contract', id); }
@@ -1621,111 +1620,35 @@ function openHistoryLog() {
 // para agruparlos es la forma facil de romperlos sin darse cuenta. Solo se
 // alterna la visibilidad de bloques que ya existen.
 //
-// "Pagos" y "Archivos" reusan el bloque de sub-tabs que la pagina ya tiene
-// (Facturas/Cotizaciones/Contratos/Cuestionarios/Files/Notas): la tab de
-// mobile lo muestra y activa la sub-tab que corresponde, en vez de duplicar
-// esa maquinaria.
-// ============================================================
 (function setupJobMobileTabs() {
-  var TABS = [
-    { id: 'resumen', label: 'Resumen' },
-    { id: 'workflow', label: 'Workflow' },
-    { id: 'pagos', label: 'Pagos', sub: 'Facturas' },
-    { id: 'archivos', label: 'Documentos', sub: 'Cotizaciones' }
-  ];
-  var built = false;
-  var parts = null;
-
-  function collect() {
-    var shell = document.querySelector('.job-workspace');
-    var aside = document.querySelector('.job-records');
-    if (!shell || !aside) { return null; }
-    var left = shell.querySelector('.job-workflow');
-    var entity = [].slice.call(aside.querySelectorAll(':scope > .entity-card'));
-    var subTabs = aside.querySelector(':scope > .sn-tabs');
-    var panels = [].slice.call(aside.querySelectorAll(':scope > .sn-tab-panel'));
-    var activity = aside.querySelector('.job-mail');
-    if (!left || !subTabs) { return null; }
-    return { left: left, entity: entity, subTabs: subTabs, panels: panels, activity: activity, payments: aside.querySelector('.job-payment-summary') };
-  }
-
+  var page = document.querySelector('.job-detail');
+  var nav = page.querySelector('.m-jobtabs');
   function show(id) {
-    if (!parts) { return; }
-    var tab = TABS.filter(function(t) { return t.id === id; })[0] || TABS[0];
-    parts.left.style.display = (id === 'workflow') ? '' : 'none';
-    parts.entity.forEach(function(el) { el.style.display = (id === 'resumen') ? '' : 'none'; });
-    if (parts.activity) { parts.activity.style.display = (id === 'resumen') ? '' : 'none'; }
-    if (parts.payments) { parts.payments.style.display = (id === 'resumen' || id === 'pagos') ? '' : 'none'; }
-    var docs = (id === 'pagos' || id === 'archivos');
-    document.querySelector('.job-doc-heading').style.display = docs ? '' : 'none';
-    parts.subTabs.style.display = docs ? '' : 'none';
-    parts.panels.forEach(function(p) { p.style.display = docs ? '' : 'none'; });
-
-    if (docs && tab.sub) {
-      // Se dispara el click de la sub-tab real para que su propio JS haga el
-      // cambio; replicarlo a mano se desincronizaria si esa logica cambia.
-      var btn = [].slice.call(parts.subTabs.querySelectorAll('button, a')).filter(function(b) {
-        return (b.textContent || '').trim().toLowerCase().indexOf(tab.sub.toLowerCase()) === 0;
-      })[0];
-      if (btn) { btn.click(); }
-    }
-
-    document.querySelectorAll('.m-jobtab').forEach(function(b) {
-      b.classList.toggle('active', b.dataset.tab === id);
-      b.setAttribute('aria-pressed', b.dataset.tab === id ? 'true' : 'false');
+    page.dataset.mobileTab = id;
+    nav.querySelectorAll('button').forEach(function(button) {
+      var active = button.dataset.tab === id;
+      button.classList.toggle('active', active);
+      button.setAttribute('aria-pressed', String(active));
     });
-  }
-
-  function build() {
-    if (built) { return; }
-    parts = collect();
-    if (!parts) { return; }
-    var bar = document.createElement('div');
-    bar.className = 'm-jobtabs';
-    TABS.forEach(function(t, i) {
-      var b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'm-jobtab' + (i === 0 ? ' active' : '');
-      b.dataset.tab = t.id;
-      b.textContent = t.label;
-      b.addEventListener('click', function() { show(t.id); });
-      bar.appendChild(b);
-    });
-    var shell = document.querySelector('.job-workspace');
-    shell.parentNode.insertBefore(bar, shell);
-    built = true;
-    show('resumen');
-  }
-
-  function teardown() {
-    if (!built || !parts) { return; }
-    var bar = document.querySelector('.m-jobtabs');
-    if (bar) { bar.remove(); }
-    parts.left.style.display = '';
-    if (parts.payments) { parts.payments.style.display = ''; }
-    if (parts.activity) { parts.activity.style.display = ''; }
-    parts.entity.forEach(function(el) { el.style.display = ''; });
-    parts.subTabs.style.display = '';
-    document.querySelector('.job-doc-heading').style.display = '';
-    parts.panels.forEach(function(p) { p.style.display = ''; });
-    built = false;
-  }
-
-  function sync() {
-    if (window.matchMedia('(max-width: 760px)').matches) { build(); } else { teardown(); }
-  }
-
-  var nextLink = document.getElementById('job-next-workflow');
-  if (nextLink) { nextLink.addEventListener('click', function() { if (built) { show('workflow'); } }); }
-  document.addEventListener('DOMContentLoaded', function() {
-    sync();
-    if (new URLSearchParams(location.search).get('tab') === 'contracts') {
-      if (built) show('archivos');
-      document.querySelector('[data-tab-target="contracts"]').click();
-      document.getElementById('job-contracts').scrollIntoView({block:'nearest'});
+    if (id === 'pagos' || id === 'archivos') {
+      var panel = id === 'pagos' ? 'invoices' : 'quotes';
+      page.querySelector('[data-tab-target="' + panel + '"]').click();
     }
+    var url = new URL(location.href);
+    url.searchParams.set('tab', id);
+    history.replaceState(history.state, '', url);
+  }
+  nav.addEventListener('click', function(event) {
+    var button = event.target.closest('button[data-tab]');
+    if (button) show(button.dataset.tab);
   });
-  window.addEventListener('resize', sync);
+  var next = document.getElementById('job-next-workflow');
+  if (next) next.addEventListener('click', function() {
+    if (window.matchMedia('(max-width: 760px)').matches) show('workflow');
+  });
+  if (new URLSearchParams(location.search).get('tab') === 'contracts') {
+    document.getElementById('job-contracts').scrollIntoView({block: 'nearest'});
+  }
 })();
 </script>
 <script src="/static/contract-delete.js" defer></script>

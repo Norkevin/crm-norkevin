@@ -36,7 +36,7 @@ def test_stack_mobile_shell_does_not_allow_silent_horizontal_scroll(auth_client)
     """La regla vieja .sn-table-shell { overflow-x: auto; } (pensada para
     tablas SIN stack-mobile) escondia el desborde real en vez de forzar
     el wrap -- debe estar anulada cuando stack-mobile esta activo."""
-    resp = auth_client.get('/jobs')
+    resp = auth_client.get('/static/flow-shell.css')
     html = resp.get_data(as_text=True)
     assert '.sn-table-shell.stack-mobile { overflow-x: visible; }' in html
 
@@ -45,6 +45,6 @@ def test_app_header_respects_safe_area_inset_top(auth_client):
     """El header pegado con position:sticky;top:0 se montaba encima del
     reloj/notch del iPhone en modo standalone -- necesita
     env(safe-area-inset-top)."""
-    resp = auth_client.get('/dashboard')
+    resp = auth_client.get('/static/flow-shell.css')
     html = resp.get_data(as_text=True)
     assert 'env(safe-area-inset-top)' in html

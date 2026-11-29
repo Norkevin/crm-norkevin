@@ -6,10 +6,10 @@ const html = fs.readFileSync('templates/base.html', 'utf8');
 const source = html.slice(html.indexOf('var MAIL_ICON_SVG'), html.indexOf('function toggleAccountMenu'))
   .replace('{{ recent_notifications | tojson }}', '[]')
   .replace('{{ unread_notifications_count | default(0) }}', '0');
-function page(history = false, push = true) {
+function page(history = false, push = true, deferred = false) {
   const events = {}, windows = {}, workers = {}, calls = [], timers = [];
   const context = {console, AbortController, encodeURIComponent,
-    document: {hidden: false, addEventListener: (key, fn) => events[key] = fn,
+    document: {hidden: false, body: {hasAttribute: () => deferred}, addEventListener: (key, fn) => events[key] = fn,
       getElementById: id => history && id === 'notif-history-list' ? {innerHTML: '', querySelectorAll: () => []} : null,
       querySelectorAll: () => []},
     navigator: {serviceWorker: {addEventListener: (key, fn) => workers[key] = fn}},
@@ -68,4 +68,15 @@ test('without service workers the visible page still updates by polling and focu
   p.timers[0](); const first = p.context.notificationRequest; p.resolve(0); await first;
   p.windows.focus(); const next = p.context.notificationRequest; p.resolve(1); await next;
   assert.equal(p.calls.length,2);
+});
+
+test('detail pages load the bell once, after rendering', async () => {
+  const p = page(false, true, true);
+  p.events.DOMContentLoaded();
+  assert.equal(p.calls.length, 1);
+  p.windows.focus();
+  assert.equal(p.calls.length, 1);
+  const pending = p.context.notificationRequest;
+  p.resolve(0);
+  await pending;
 });

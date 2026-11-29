@@ -32,7 +32,7 @@ def test_dark_logo_has_the_same_aspect_ratio_as_the_light_logo():
 
 
 def test_workflow_step_uses_theme_variables_not_hardcoded_white(auth_client):
-    resp = auth_client.get('/dashboard')
+    resp = auth_client.get('/static/flow-shell.css')
     html = resp.get_data(as_text=True)
     block = html[html.index('.workflow-step {'):html.index('.workflow-step {') + 400]
     assert 'background: #fff' not in block
@@ -40,7 +40,7 @@ def test_workflow_step_uses_theme_variables_not_hardcoded_white(auth_client):
 
 
 def test_workflow_step_name_uses_ink_variable_for_dark_mode_legibility(auth_client):
-    resp = auth_client.get('/dashboard')
+    resp = auth_client.get('/static/flow-shell.css')
     html = resp.get_data(as_text=True)
     # ojo: '.workflow-step.skipped .workflow-step-name {' tambien contiene la
     # subcadena '.workflow-step-name {', hay que anclar al selector standalone.
@@ -51,7 +51,7 @@ def test_workflow_step_name_uses_ink_variable_for_dark_mode_legibility(auth_clie
 
 
 def test_sn_list_item_uses_theme_variables(auth_client):
-    resp = auth_client.get('/dashboard')
+    resp = auth_client.get('/static/flow-shell.css')
     html = resp.get_data(as_text=True)
     block = html[html.index('.sn-list-item {'):html.index('.sn-list-item {') + 200]
     assert 'background: #fff' not in block
@@ -59,7 +59,7 @@ def test_sn_list_item_uses_theme_variables(auth_client):
 
 
 def test_workflow_rail_gets_a_lighter_dark_mode_override_so_it_stays_visible(auth_client):
-    resp = auth_client.get('/dashboard')
+    resp = auth_client.get('/static/flow-shell.css')
     html = resp.get_data(as_text=True)
     assert ':root[data-theme="dark"] .workflow-rail.production' in html
     assert ':root[data-theme="dark"] .workflow-rail.delivery' in html

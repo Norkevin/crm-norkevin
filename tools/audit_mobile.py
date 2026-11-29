@@ -55,7 +55,7 @@ def _sin_media_queries(css):
 
 def _css_movil_global():
     """El bloque movil de base.html, que heredan todas las plantillas hijas."""
-    with open(os.path.join(TPL, 'base.html'), encoding='utf-8') as f:
+    with open(os.path.join(RAIZ, 'static', 'flow-shell.css'), encoding='utf-8') as f:
         base = f.read()
     bloques = re.findall(r'@media \(max-width: 760px\)', base)
     return base if bloques else ''

@@ -20,7 +20,7 @@ def test_dark_logo_file_exists_in_static():
 
 
 def test_css_hides_light_logo_and_shows_dark_logo_in_dark_theme(auth_client):
-    resp = auth_client.get('/dashboard')
+    resp = auth_client.get('/static/flow-shell.css')
     html = resp.get_data(as_text=True)
     assert ':root[data-theme="dark"] .brand-logo-light { display: none; }' in html
     assert ':root[data-theme="dark"] .brand-logo-dark { display: block; }' in html

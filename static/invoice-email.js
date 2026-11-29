@@ -34,6 +34,17 @@
     return data.subject === reviewedSubject && data.body === reviewedBody;
   }
 
+  function displayPreview(result) {
+    field('frame').style.visibility = 'visible';
+    field('frame').srcdoc = result.html;
+    reviewedSubject = payload().subject;
+    reviewedBody = payload().body;
+    send.disabled = result.unresolved.length > 0;
+    field('status').textContent = result.unresolved.length
+      ? 'Completa antes de enviar: ' + result.unresolved.join(', ')
+      : 'Revisa el destinatario y el mensaje. El correo saldrá al confirmar el envío.';
+  }
+
   async function refreshPreview() {
     const current = revision;
     const currentPreview = ++previewRevision;
@@ -59,14 +70,7 @@
         field('body').value = result.body.replaceAll(config.marker, previewUrl);
         useTemplate = false;
       }
-      field('frame').style.visibility = 'visible';
-      field('frame').srcdoc = result.html;
-      reviewedSubject = payload().subject;
-      reviewedBody = payload().body;
-      send.disabled = result.unresolved.length > 0;
-      field('status').textContent = result.unresolved.length
-        ? 'Completa antes de enviar: ' + result.unresolved.join(', ')
-        : 'Revisa el destinatario y el mensaje. El correo saldrá al confirmar el envío.';
+      displayPreview(result);
     } catch (error) {
       if (current === revision && currentPreview === previewRevision) field('status').textContent = error.message;
     } finally {
@@ -90,6 +94,7 @@
     pendingId = null;
     reviewedSubject = reviewedBody = '';
     form.reset();
+    dialog.querySelector('details').open = false;
     send.disabled = preview.disabled = true;
     cancel.disabled = false;
     cancel.textContent = 'Cerrar sin enviar';
@@ -116,7 +121,8 @@
       previewUrl = data.preview_url;
       field('body').value = data.body.replaceAll(config.marker, previewUrl);
       field('from').textContent = data.company + (data.from_email ? ' · Desde ' + data.from_email : ' · Gmail sin conectar');
-      await refreshPreview();
+      displayPreview(data);
+      preview.disabled = false;
     } catch (error) {
       if (current === revision) field('status').textContent = error.message;
     }
