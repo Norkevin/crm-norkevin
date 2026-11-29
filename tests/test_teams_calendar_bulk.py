@@ -9,7 +9,7 @@ from src.teams import TeamsError
 
 
 @pytest.fixture
-def bulk(web,monkeypatch):
+def bulk(web,monkeypatch,teams_clock):
     app,owner,crm=web
     app.config.update(FLOW_TEAMS_LOCAL=False,FLOW_TEAMS_ENABLED=True)
     monkeypatch.setattr(google_calendar,'connected_email',lambda tenant:'owner@flow-qa-84982.com')
@@ -182,3 +182,17 @@ def test_bulk_does_not_restore_revoked_personal_access(bulk):
     assert result==dict(queued=0,answered=0,busy=0,review=1)
     assert records(store,'calendar_sync')==[] and records(store,'calendar_access')==[]
     assert records(store,'assignment')[0]['status']=='borrador'
+
+
+def test_finished_coverage_is_skipped_at_its_local_end_time(bulk, teams_clock):
+    from datetime import datetime, timedelta
+    app, owner, crm, store, sync = bulk
+    assignment = coverage(store, person(store, 'closing'))
+    end = datetime.fromisoformat(assignment['end'])
+    teams_clock.instant = end - timedelta(seconds=1)
+    assert send(owner, key='just-before-end').get_json()['record']['queued'] == 1
+    row = next(r for r in records(store, 'calendar_sync') if r['identity'] == 'assignment:' + assignment['id'])
+    assert sync.invitation_eligible('brand-a', row) is True
+    teams_clock.instant = end
+    assert send(owner, key='at-end').get_json()['record'] == dict(queued=0, answered=0, busy=0, review=0)
+    assert sync.invitation_eligible('brand-a', row) == 'La cobertura ya terminó.'

@@ -432,7 +432,8 @@ def register_portal(app, owner_blueprint, store, crm_store, owner_job_reader):
                         'confirmed':'Confirmada', 'completed':'Realizada', 'history':'Solo historial'}[status],
                     schedule_pending=any(a.get('schedule_pending') for a in own),
                     reserved=bool(day and own and not canceled), reserved_ranges=ranges))
-            wedding_options.sort(key=lambda j: (0 if j['day'] >= today else 1, j['day'], j['name'] or ''))
+            wedding_options.sort(key=lambda j: (
+                not (j['reserved'] and j['last_day'] >= today), j['day'], j['name'] or ''))
             selected_job_id = request.args.get('job_id', '')
             if selected_job_id and selected_job_id not in accessible_ids:
                 abort(404)
@@ -694,7 +695,7 @@ def register_portal(app, owner_blueprint, store, crm_store, owner_job_reader):
         from itsdangerous import URLSafeSerializer, BadSignature
         try:
             payload=URLSafeSerializer(app.secret_key,salt='teams-calendar-document').loads(token)
-            if not isinstance(payload,dict) or payload['expires']<datetime.now(timezone.utc).timestamp():abort(404)
+            if not isinstance(payload,dict) or payload['expires'] <= datetime.now(timezone.utc).timestamp():abort(404)
             tenant=payload['tenant']
             with store.transaction() as db:
                 member=store.get(db,tenant,'member',payload['member'])
