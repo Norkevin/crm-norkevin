@@ -31,7 +31,7 @@ function composer(deliveryStatus = 'pending', kind = 'invoice') {
     fetch: async url => {
       calls.push(['GET', url]);
       return {ok: true, json: async () => ({ok: true, to_email: 'client@example.invalid',
-        subject: 'Recordatorio', body: 'Documento\n' + marker,
+        subject: 'Recordatorio', body: 'Documento\n' + marker, html: '<p>Documento</p>', unresolved: [],
         preview_url: '/invoices/test/documento', company: 'Estudio', from_email: ''})};
     },
     apiPost: async (url, body) => {
@@ -51,6 +51,8 @@ test('opening and cancelling invoice review never queues or sends mail', async (
   const ui = composer();
   await ui.open();
   assert.equal(ui.field('dialog').open, true);
+  assert.equal(ui.field('frame').srcdoc, '<p>Documento</p>');
+  assert.equal(ui.calls.length, 1);
   assert.equal(ui.field('send').disabled, false);
   await ui.field('cancel').fire('click');
   assert.equal(ui.field('dialog').open, false);

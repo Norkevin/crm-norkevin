@@ -6,7 +6,7 @@ tampoco quitalas' (las guias punteadas del grafico de ingresos)."""
 
 
 def test_header_icon_buttons_and_tenant_switcher_use_theme_variables(auth_client):
-    resp = auth_client.get('/dashboard')
+    resp = auth_client.get('/static/flow-shell.css')
     html = resp.get_data(as_text=True)
     assert '.sn-icon-button {' in html
     # No deben quedar fondos fijos #fff para estos elementos del header --
@@ -21,7 +21,7 @@ def test_header_icon_buttons_and_tenant_switcher_use_theme_variables(auth_client
 
 
 def test_account_and_notification_menus_use_theme_variables(auth_client):
-    resp = auth_client.get('/dashboard')
+    resp = auth_client.get('/static/flow-shell.css')
     html = resp.get_data(as_text=True)
     menu_block = html[html.index('.sn-notifications-menu,'):html.index('.sn-notifications-menu,') + 400]
     assert 'background: #fff' not in menu_block

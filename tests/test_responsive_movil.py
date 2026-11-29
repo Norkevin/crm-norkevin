@@ -29,6 +29,9 @@ def _leer(nombre):
 
 
 def _css(nombre):
+    if nombre == 'base.html':
+        with open(os.path.join(RAIZ, 'static', 'flow-shell.css'), encoding='utf-8') as sheet:
+            return sheet.read()
     return '\n'.join(re.findall(r'<style[^>]*>(.*?)</style>', _leer(nombre), re.S))
 
 

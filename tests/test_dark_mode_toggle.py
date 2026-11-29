@@ -21,7 +21,7 @@ def test_base_template_defines_dark_surface_levels_not_just_invert(auth_client):
     resp = auth_client.get('/dashboard')
     html = resp.get_data(as_text=True)
     assert 'invert(1)' not in html, 'el invert global no permite distinguir fondo/tarjeta/input entre si'
-    assert ':root[data-theme="dark"]' in html
+    assert ':root[data-theme="dark"]' in auth_client.get('/static/flow-shell.css').get_data(as_text=True)
     # Deben existir al menos 3 niveles de superficie distintos entre si
     # (fondo, tarjeta/input, hover) -- no solo negro puro repetido.
     assert 'flow-tokens.css' in html

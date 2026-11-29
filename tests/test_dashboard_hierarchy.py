@@ -62,6 +62,6 @@ def test_mobile_dashboard_order_survives_payment_history(auth_client):
         assert f'class="{css_class}" data-mobile-order="{order}"' in html
     assert re.search(r'class="dashboard-panel" data-mobile-order="7">\s*<div class="dashboard-jobs-table-wrap">', html)
     assert re.search(r'class="dashboard-history" data-mobile-order="2">\s*<details class="payment-history"', html)
-    base = (Path(__file__).parents[1] / 'templates/base.html').read_text()
+    base = (Path(__file__).parents[1] / 'static/flow-shell.css').read_text()
     assert '.dashboard-main > :nth-child(' not in base
     assert '.dashboard-rail > :nth-child(' not in base

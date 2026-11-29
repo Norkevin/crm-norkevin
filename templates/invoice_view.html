@@ -301,27 +301,25 @@
   </div>
 </section>
 
-<div class="modal-overlay" id="payment-record-modal">
-  <div class="modal-content" style="width:min(420px,100%);">
-    <button type="button" class="modal-close" onclick="closeRecordPayment()" aria-label="Cerrar">x</button>
-    <h2 class="modal-title">Registrar pago</h2>
-    <form onsubmit="submitRecordPayment(event)">
-      <input type="hidden" id="record-payment-id">
-      <div class="form-group">
-        <label class="form-label">Amount*</label>
-        <input class="form-input" id="record-payment-amount" type="number" min="0" step="0.01" required>
-      </div>
-      <div class="form-group">
-        <label class="form-label">Paid On*</label>
-        <input class="form-input" id="record-payment-date" type="date" required>
-      </div>
-      <div class="sn-actions" style="justify-content:flex-start;">
-        <button class="sn-btn sn-btn-primary" type="submit">Save Payment</button>
-        <button class="sn-btn" type="button" onclick="closeRecordPayment()">Cancelar</button>
-      </div>
-    </form>
-  </div>
-</div>
+<dialog class="modal-content received-payment-dialog" id="payment-record-modal" aria-labelledby="received-payment-title">
+  <button type="button" class="modal-close" onclick="closeRecordPayment()" aria-label="Cerrar">x</button>
+  <h2 class="modal-title" id="received-payment-title" tabindex="-1" autofocus>Registrar pago</h2>
+  <form onsubmit="submitRecordPayment(event)">
+    <input type="hidden" id="record-payment-id">
+    <div class="form-group">
+      <label class="form-label" for="record-payment-amount">Monto*</label>
+      <input class="form-input" id="record-payment-amount" type="number" min="0.01" step="0.01" required>
+    </div>
+    <div class="form-group">
+      <label class="form-label" for="record-payment-date">Fecha del pago*</label>
+      <input class="form-input" id="record-payment-date" type="date" required>
+    </div>
+    <div class="sn-actions" style="justify-content:flex-start;">
+      <button class="sn-btn sn-btn-primary" type="submit">Guardar pago</button>
+      <button class="sn-btn" type="button" onclick="closeRecordPayment()">Cancelar</button>
+    </div>
+  </form>
+</dialog>
 
 {% include "_edit_payment_date.html" %}
 
@@ -357,29 +355,14 @@ function openRecordPayment(paymentId, amount) {
   document.getElementById('record-payment-id').value = paymentId;
   document.getElementById('record-payment-amount').value = Number(amount || 0).toFixed(2);
   document.getElementById('record-payment-date').value = flowToday();
-  document.getElementById('payment-record-modal').classList.add('open');
+  document.getElementById('payment-record-modal').showModal();
 }
 function closeRecordPayment() {
-  document.getElementById('payment-record-modal').classList.remove('open');
+  document.getElementById('payment-record-modal').close();
 }
 function submitRecordPayment(event) {
-  event.preventDefault();
-  var amount = document.getElementById('record-payment-amount').value;
-  var fechaPago = document.getElementById('record-payment-date').value;
-  var promise;
-  if (JOB_ID) {
-    // Reparte el monto entre las cuotas pendientes del job en orden de
-    // vencimiento en vez de sobreescribir solo esta fila -- si el cliente
-    // paga mas de lo que debe esta cuota, el sobrante abona a las
-    // siguientes y el total del job se mantiene correcto.
-    promise = apiPost('/api/jobs/' + JOB_ID + '/record-payment', { amount: amount, fecha_pago: fechaPago });
-  } else {
-    var paymentId = document.getElementById('record-payment-id').value;
-    promise = apiPost('/api/payments/' + paymentId + '/pay', { amount: amount, fecha_pago: fechaPago });
-  }
-  promise
-    .then(function() { flashToast('Payment recorded', 'success'); setTimeout(function() { location.reload(); }, 500); })
-    .catch(function(err) { flashToast(err.message, 'error'); });
+  return saveReceivedPayment(event, JOB_ID, document.getElementById('record-payment-id').value,
+    document.getElementById('record-payment-amount').value, document.getElementById('record-payment-date').value);
 }
 var currentReminderPaymentId = null;
 

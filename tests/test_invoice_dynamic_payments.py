@@ -39,7 +39,8 @@ def test_invoice_page_exposes_job_id_for_smart_record_payment(auth_client):
     assert resp.status_code == 200
     html = resp.get_data(as_text=True)
     assert f"var JOB_ID = {job_id!r}".replace("'", '"') in html or f'"{job_id}"' in html
-    assert "/api/jobs/' + JOB_ID + '/record-payment" in html
+    assert 'saveReceivedPayment(event, JOB_ID,' in html
+    assert "/api/jobs/' + jobId + '/record-payment" in html
 
 
 def test_invoice_record_payment_endpoint_redistributes_surplus(auth_client):

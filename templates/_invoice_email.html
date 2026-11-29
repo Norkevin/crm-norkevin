@@ -1,7 +1,7 @@
 <dialog id="invoice-email-dialog" class="invoice-email-dialog" aria-labelledby="invoice-email-title" aria-describedby="invoice-email-status">
   <form id="invoice-email-form">
     <header class="invoice-email-header">
-      <h2 class="modal-title" id="invoice-email-title">Revisar antes de enviar</h2>
+      <h2 class="modal-title" id="invoice-email-title" tabindex="-1" autofocus>Revisar antes de enviar</h2>
       <p id="invoice-email-status" class="sn-muted" role="status">Cargando el correo…</p>
     </header>
     <div class="invoice-email-content">
@@ -62,6 +62,32 @@
 .invoice-email-content iframe[hidden],.invoice-email-content [hidden] { display:none; }
 .invoice-email-actions { display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; padding:16px 24px; border-top:1px solid var(--sn-line,#e2e8f0); }
 .invoice-email-dialog button { min-height:44px; }
-@media(max-width:480px) { .invoice-email-header { padding:20px 16px 0; } .invoice-email-content { padding:0 16px 16px; } .invoice-email-actions { padding:12px 16px; } .invoice-email-actions button { flex:1; } }
+@media (max-width:760px) {
+  .invoice-email-dialog {
+    --top-gap: max(8px, env(safe-area-inset-top));
+    --bottom-gap: max(8px, env(safe-area-inset-bottom));
+    --available: calc(var(--sn-modal-height, 100dvh) - var(--top-gap) - var(--bottom-gap));
+    position:fixed;
+    top:calc(var(--sn-modal-top, 0px) + var(--top-gap));
+    bottom:calc(100% - var(--sn-modal-top, 0px) - var(--sn-modal-height, 100dvh) + var(--bottom-gap));
+    width:min(32rem, calc(100% - 24px - env(safe-area-inset-left) - env(safe-area-inset-right)));
+    max-height:var(--available);
+    overflow:auto;
+    overflow-wrap:anywhere;
+  }
+  .invoice-email-dialog form { max-height:var(--available); }
+  .invoice-email-header { padding:14px 14px 0; }
+  .invoice-email-header p { margin:4px 0 10px; }
+  .invoice-email-content { padding:0 14px 10px; overscroll-behavior:contain; }
+  .invoice-email-content > p { margin:0 0 10px; }
+  .invoice-email-dialog .form-group { margin-bottom:10px; }
+  .invoice-email-dialog .form-input { font-size:16px; }
+  .invoice-email-content iframe { height:clamp(9rem, 30dvh, 17rem); margin-top:6px; }
+  .invoice-email-actions { padding:8px 14px; flex-shrink:0; }
+  .invoice-email-actions button { flex:1 1 0; min-width:0; height:auto; padding:5px 8px; white-space:normal; line-height:1.3; }
+}
+@media (max-height:450px) and (max-width:760px) {
+  .invoice-email-header p { margin-bottom:4px; }
+}
 </style>
-<script src="{{ url_for('static', filename='invoice-email.js', v='20261031-receipts') }}"></script>
+<script src="{{ url_for('static', filename='invoice-email.js', v='20261129-preview') }}"></script>

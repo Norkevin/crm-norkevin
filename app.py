@@ -187,6 +187,10 @@ def add_dev_cache_headers(response):
         response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
         response.headers['Pragma'] = 'no-cache'
         response.headers['Expires'] = '0'
+    if request.endpoint == 'static' and request.path == '/static/flow-shell.css' and request.args.get('v') and response.status_code in (200, 304):
+        response.cache_control.no_cache = None
+        response.cache_control.public = True
+        response.cache_control.max_age = 86400
     if response.is_json:
         response.headers['Cache-Control'] = 'no-store'
     response.headers.setdefault('X-Content-Type-Options', 'nosniff')
@@ -1619,9 +1623,12 @@ def _lead_is_open(lead, jobs_cache=None):
     return not _lead_is_converted(lead, jobs_cache)
 
 
-def _open_leads(tenant_id=None):
-    jobs = list_jobs(tenant_id)
-    return [lead for lead in list_leads(tenant_id) if _lead_is_open(lead, jobs)]
+def _open_leads(tenant_id=None, leads=None, jobs=None):
+    if jobs is None:
+        jobs = list_jobs(tenant_id)
+    if leads is None:
+        leads = list_leads(tenant_id)
+    return [lead for lead in leads if _lead_is_open(lead, jobs)]
 
 
 def _leads_newest_first(leads):
@@ -2322,7 +2329,8 @@ def inject_tenant():
     current = next((t for t in tenants if t['id'] == tenant_id), None) or {
         'id': None, 'name': 'Flow CRM', 'color': '#2F7D73', 'logo_letter': 'F',
     }
-    notifications = _build_recent_notifications(tenant_id, limit=None) if tenant_id else []
+    show_notices = request.endpoint in ('dashboard', 'notifications_view')
+    notifications = _build_recent_notifications(tenant_id, limit=None) if tenant_id and show_notices else []
     recent_notifications = notifications if request.path == '/notifications' else notifications[:5]
 
     from src import gmail_delivery
@@ -2338,6 +2346,7 @@ def inject_tenant():
         # pero mejor no dejar en el contexto de Jinja los nombres de las
         # otras 2 cuentas.
         'all_tenants': [current] if current.get('id') else [],
+        'defer_notifications': bool(tenant_id and not show_notices),
         'recent_notifications': recent_notifications,
         'unread_notifications_count': sum(not n['read'] for n in notifications),
         'gmail_connected': gmail_connected,
@@ -2593,9 +2602,10 @@ def compute_workflow_steps_for_lead(lead, jobs_cache=None, job_ids_cache=None, l
     state_map = getattr(instance, 'step_states', {}) if instance else {}
     result_map = getattr(instance, 'step_results', {}) if instance else {}
     force_done = _lead_is_converted(lead, jobs_cache)
+    referral = _is_astral_referral(lead)
     steps = []
     for step in tmpl.steps:
-        if _is_astral_referral(lead) and step.id in ASTRAL_REFERRAL_FOLLOWUPS:
+        if referral and step.id in ASTRAL_REFERRAL_FOLLOWUPS:
             continue
         scheduled = _step_scheduled_for_job(step, trigger_at, None)
         stored_status = _workflow_state_value(state_map.get(step.id))
@@ -4060,8 +4070,17 @@ def leads_list():
     """Leads Overview estilo Studio Ninja - usa data JSON local."""
     from src.mail_tracker import get_tracker
 
-    leads = _open_leads()
-    repeat_matches = _lead_repeat_matches(list_leads())
+    all_leads = list_leads()
+    jobs = list_jobs()
+    leads = _open_leads(None, all_leads, jobs)
+    repeat_matches = _lead_repeat_matches(all_leads)
+    canonical_jobs = _canonical_jobs(jobs, leads=all_leads)
+    calendar = list_calendar()
+    last_mail_by_lead = {}
+    for mail in get_tracker().log:
+        lead_id = mail.get('lead_id')
+        if lead_id not in last_mail_by_lead or (mail.get('sent_at') or '') > (last_mail_by_lead[lead_id].get('sent_at') or ''):
+            last_mail_by_lead[lead_id] = mail
     # Fechas donde hay mas de un lead abierto interesado (estilo Studio Ninja:
     # naranja = "another lead is at the same time"), para ayudar a decidir si
     # aceptar o no una boda cuando hay competencia por la misma fecha.
@@ -4070,15 +4089,18 @@ def leads_list():
         fecha_l = l.get('fecha_tentativa')
         if fecha_l and l.get('status') not in ('Convertido', 'Perdido'):
             open_leads_by_date[fecha_l].append(l.get('id'))
-    tracker = get_tracker()
+    peers = {day: {} for day, ids in open_leads_by_date.items() if len(ids) > 1}
+    for lead in leads:
+        day = lead.get('fecha_tentativa')
+        if day in peers:
+            peers[day][lead['id']] = _date_conflict_detail(lead, 'lead')
 
     # Una sola lectura de jobs para toda la pantalla (ver jobs_cache en
     # _converted_job_for_lead). Los sets de ids de abajo son para
     # compute_workflow_steps_for_lead: sin pasarlos, el heuristico legacy de
     # _instancia_es_de_la_cuenta() releeria list_jobs()/list_leads() del
     # disco una vez por lead abierto (N+1 -- ver dashboard()/jobs_list()).
-    _jobs_cache = list_jobs()
-    _leads_job_ids_cache = {j.get('id') for j in _jobs_cache}
+    _leads_job_ids_cache = {j.get('id') for j in jobs}
     _leads_lead_ids_cache = {l.get('id') for l in leads}
 
     for lead in leads:
@@ -4087,7 +4109,7 @@ def leads_list():
         if lead.get('status') not in ('Convertido', 'Perdido'):
             try:
                 steps, progress, _ = compute_workflow_steps_for_lead(
-                    lead, _jobs_cache,
+                    lead, jobs,
                     job_ids_cache=_leads_job_ids_cache, lead_ids_cache=_leads_lead_ids_cache)
                 pending = next((s for s in steps if s.get('status') != 'done'), None)
                 lead['next_email_template_id'] = (pending or {}).get('email_template_id')
@@ -4104,21 +4126,18 @@ def leads_list():
                 lead['created_display'] = lead['created']
         fecha = lead.get('fecha_tentativa')
         lead['boda_date_display'] = _format_pretty_date(fecha) if fecha else None
-        conflicts = _lead_date_conflicts(lead, _jobs_cache)
+        conflicts = _lead_date_conflicts_in(lead, canonical_jobs, calendar)
         conflict_job = conflicts[0].get('nombre') if conflicts else None
         lead['date_conflict'] = conflict_job
         lead['date_conflict_details'] = [_date_conflict_detail(other, 'block' if other.get('type') == 'block' else 'job') for other in conflicts]
-        other_leads_same_date = [i for i in open_leads_by_date.get(fecha, [])
-                                if i != lead.get('id') and i not in repeats] if fecha else []
-        lead['date_conflict_details'] += [_date_conflict_detail(other, 'lead') for other in leads
-                                          if other.get('id') in other_leads_same_date]
-        lead['other_lead_conflict'] = bool(fecha) and not conflict_job and bool(other_leads_same_date)
+        excluded = {lead['id'], *repeats}
+        other_leads_same_date = any(peer_id not in excluded for peer_id in peers.get(fecha, {}))
+        lead['other_lead_conflict'] = other_leads_same_date and not conflict_job
         lead['date_available'] = bool(fecha) and not conflict_job and not other_leads_same_date
+        lead['excluded_peer_ids'] = sorted(excluded) if other_leads_same_date else []
 
-        # Ultimo correo real del lead (subject + chip con fecha, como SN)
-        mails = tracker.list_for_lead(lead.get('id'))
-        if mails:
-            last = max(mails, key=lambda m: m.get('sent_at') or '')
+        last = last_mail_by_lead.get(lead['id'])
+        if last:
             lead['last_mail_subject'] = last.get('subject') or ''
             if last.get('status') in ('opened', 'clicked'):
                 when = (last.get('opened_at') or last.get('sent_at') or '')[:10]
@@ -4133,7 +4152,7 @@ def leads_list():
 
     leads = _leads_newest_first(leads)
     email_templates = [tpl for tpl in store.list('email_templates') if tpl.get('activo', True)]
-    return render_template('leads.html', leads=leads, email_templates=email_templates,
+    return render_template('leads.html', leads=leads, conflict_peers=peers, email_templates=email_templates,
                           lead_sources=_configured_lead_sources())
 
 
@@ -7816,6 +7835,7 @@ def leads_demo():
     return render_template(
         'leads.html',
         leads=leads,
+        conflict_peers={},
         search='',
         counts=counts,
         fuentes=fuentes_set,
@@ -11326,13 +11346,15 @@ def api_pago_send_preview(pago_id):
     except ValueError as exc:
         return jsonify(ok=False, error=str(exc)), 400
 
-    from src.email_delivery import render_email_html
+    from src.email_delivery import render_email_html, unresolved_email_fields
     from src import gmail_delivery
     preview_url = host + f"/invoices/{pay['id']}/documento"
+    preview_body = body.replace('[[INVOICE_LINK]]', preview_url)
     return jsonify({
         'ok': True, 'to_email': to_email or '', 'subject': subject, 'body': body,
         'preview_url': preview_url,
-        'html': render_email_html(subject, body.replace('[[INVOICE_LINK]]', preview_url)),
+        'html': render_email_html(subject, preview_body),
+        'unresolved': unresolved_email_fields(subject, preview_body),
         'company': _brand_display_name_for_tenant((job or {}).get('tenant_id') or pay.get('tenant_id')),
         'from_email': gmail_delivery.connected_email(tenant_id=pay.get('tenant_id') or (job or {}).get('tenant_id')) or '',
     })

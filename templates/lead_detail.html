@@ -4,9 +4,11 @@
 {% block subtitle %}Leads &gt; {{ lead.nombre }}{% endblock %}
 {% block topbar_title %}Lead{% endblock %}
 
+{% block head_styles %}
+<link rel="stylesheet" href="{{ url_for('static', filename='lead-detail.css', v='20261129-job-tabs') }}">
+{% endblock %}
 {% block content %}
 {% set intake = lead|lead_intake %}
-<link rel="stylesheet" href="{{ url_for('static', filename='lead-detail.css', v='20261105-intake') }}">
 <section class="sn-page-wide lead-detail">
   <nav class="lead-breadcrumb" aria-label="Ruta de navegación"><a href="/leads">← Leads</a><span>/</span><span>Detalle del lead</span></nav>
   <header class="lead-hero">
