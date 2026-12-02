@@ -33,3 +33,27 @@ def test_notification_work_is_bounded(client, monkeypatch):
     assert limited.json['count'] == 106 and len(limited.json['notifications']) == 5
     assert sum(calls.values()) <= 20 and len(limited.data) < 1600
     print(f'BENCH bell payload: {len(limited.data)} bytes; table reads={sum(calls.values())}; count={limited.json["count"]}')
+
+
+def test_workflow_lists_read_templates_once_per_page(client, monkeypatch):
+    import app as crm
+    tenant = 'tenant-norkevin-photography'
+    login_as_tenant(client, tenant)
+    for table, prefix in [('jobs', 'job'), ('leads', 'lead')]:
+        crm.store._save(table, [dict(id=f'{prefix}-{i}', tenant_id=tenant, nombre=f'Prueba {i}',
+            status='Nuevo' if table == 'leads' else 'Confirmado', fecha_tentativa='2028-02-12',
+            boda_date='2028-02-12') for i in range(12)])
+    original = crm.store.list
+    calls = Counter()
+
+    def counted(table, **kwargs):
+        calls[table] += 1
+        return original(table, **kwargs)
+
+    monkeypatch.setattr(crm.store, 'list', counted)
+    for path in ['/jobs', '/leads']:
+        calls.clear()
+        response = client.get(path)
+        assert response.status_code == 200 and b'Prueba 11' in response.data
+        assert calls['email_templates'] == 1
+        assert calls['calendar'] <= 1
