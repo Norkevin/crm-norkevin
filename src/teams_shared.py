@@ -71,7 +71,7 @@ def register_shared(owner_blueprint, store, crm_store):
     from flask import jsonify, request, session
     from src.teams import TeamsError, now, text
 
-    @owner_blueprint.app_context_processor
+    @owner_blueprint.context_processor
     def shared_copy_target():
         brands = shared_brands(crm_store)
         tenant = session.get('tenant_id')

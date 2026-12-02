@@ -616,8 +616,18 @@ def _idempotency_minute_bucket():
 
 def _load_workflow_list_templates():
     templates = store.list('email_templates')
+    g.list_workflows = {}
     g.workflow_templates = templates
     g.workflow_templates_by_id = {tpl['id']: tpl for tpl in reversed(templates) if tpl.get('id')}
+
+
+def _workflow_for_record(factory, tenant_id):
+    if not has_request_context() or not hasattr(g, 'list_workflows'):
+        return factory(tenant_id)
+    key = (factory, tenant_id)
+    if key not in g.list_workflows:
+        g.list_workflows[key] = factory(tenant_id)
+    return g.list_workflows[key]
 
 
 def _workflow_templates():
@@ -778,7 +788,8 @@ def _apply_workflow_delivery(instance, step_id, mail):
 def _imported_job_step_config(job, step):
     """Resolve an imported action against this brand's current configuration."""
     same_name = lambda value: ' '.join((value or '').casefold().split())
-    workflow = LEAD_WORKFLOW(job.get('tenant_id')) if step.get('source_stage') == 'LEAD' else PRODUCTION_WORKFLOW(job.get('tenant_id'))
+    factory = LEAD_WORKFLOW if step.get('source_stage') == 'LEAD' else PRODUCTION_WORKFLOW
+    workflow = _workflow_for_record(factory, job.get('tenant_id'))
     linked = next((s for s in workflow.steps if s.id == step['id'] or same_name(s.name) == same_name(step['name'])), None)
     action = step.get('action_type') or ''
     details = (step.get('source_details') or '').casefold()
@@ -788,7 +799,7 @@ def _imported_job_step_config(job, step):
                       linked.action_type.value if linked else action)
     template_id = step.get('email_template_id') or (linked.email_template_id if linked else None)
     if not template_id and action.startswith('send_'):
-        matches = [t for t in store.list('email_templates') if t.get('activo', True)
+        matches = [t for t in _workflow_templates() if t.get('activo', True)
                    and same_name(t.get('name')) == same_name(step['name'])]
         if len(matches) == 1:template_id = matches[0]['id']
     return dict(step, action_type=action, email_template_id=template_id)
@@ -1746,14 +1757,14 @@ def _canonical_jobs(jobs=None, *, leads=None):
     return without_lead + list(by_lead.values())
 
 
-def _canonical_clients(clients=None):
+def _canonical_clients(clients=None, *, jobs=None):
     clients = list(clients) if clients is not None else list_clients()
     # "Esta persona esta metida en una boda real" es el criterio que decide
     # cual de dos fichas duplicadas (mismo email, del import de Studio
     # Ninja) es la buena. Antes solo contaba el rol `principal`, asi que si
     # la ficha real estaba enlazada como `pareja` perdia contra el duplicado
     # huerfano y la lista mostraba la ficha equivocada.
-    canonical_job_client_ids = set(_jobs_por_cliente().keys())
+    canonical_job_client_ids = set(_jobs_por_cliente(jobs))
     by_key = {}
     for client in clients:
         key = _norm_email(client.get('email')) or _norm_phone(client.get('phone')) or client.get('id')
@@ -2631,7 +2642,7 @@ def _workflow_time_labels(steps, instance):
 
 def compute_workflow_steps_for_lead(lead, jobs_cache=None, job_ids_cache=None, lead_ids_cache=None, tenant_id=None):
     from datetime import datetime, timedelta
-    tmpl = LEAD_WORKFLOW(tenant_id or lead.get("tenant_id"))
+    tmpl = _workflow_for_record(LEAD_WORKFLOW, tenant_id or lead.get("tenant_id"))
     try:
         trigger_at = datetime.fromisoformat(lead['created'].replace('Z', '+00:00')).replace(tzinfo=None)
     except Exception:
@@ -2715,7 +2726,7 @@ def compute_workflow_steps_for_job(job, job_ids_cache=None, lead_ids_cache=None,
         steps = [dict(_imported_job_step_config(job, step), schedule_basis='calendar', display_name="Boda" if "\nBoda\n" in (step.get("source_details") or "") else step["name"]) for step in job["studio_ninja_workflow"]]
         progress = round(sum(s["status"] in ("done", "skipped") for s in steps) * 100 / len(steps)) if steps else 0
         return steps, progress, job.get("studio_ninja_workflow_name") or "Studio Ninja"
-    tmpl = PRODUCTION_WORKFLOW(tenant_id or job.get("tenant_id"))
+    tmpl = _workflow_for_record(PRODUCTION_WORKFLOW, tenant_id or job.get("tenant_id"))
     try:
         trigger_at = datetime.fromisoformat(job['created'].replace('Z', '+00:00')).replace(tzinfo=None)
     except Exception:
@@ -4121,12 +4132,13 @@ def leads_list():
     g.list_date_conflicts = _conflicts_for_leads(leads, canonical_jobs, calendar)
     unavailable_templates = {(t.get('tenant_id'), t.get('id')) for t in g.workflow_templates
                              if 'fecha no disponible' in ' '.join((t.get('name') or '').lower().split())}
+    mail_log = get_tracker().log
     g.referral_leads = {(m.get('tenant_id'), m.get('lead_id'))
-                        for table in ('pending_emails', 'mail_log') for m in store.list(table)
+                        for records in (store.list('pending_emails'), mail_log) for m in records
                         if (m.get('tenant_id'), m.get('template_id')) in unavailable_templates
                         and m.get('status') != 'discarded'}
     last_mail_by_lead = {}
-    for mail in get_tracker().log:
+    for mail in mail_log:
         lead_id = mail.get('lead_id')
         if lead_id not in last_mail_by_lead or (mail.get('sent_at') or '') > (last_mail_by_lead[lead_id].get('sent_at') or ''):
             last_mail_by_lead[lead_id] = mail
@@ -5585,9 +5597,10 @@ def _job_pago_label(job, job_payments):
     return f'Saldo Q{saldo:,.0f}', 'muted'
 
 
-def _operational_jobs():
+def _operational_jobs(jobs=None):
     from src.linked_coverages import linked_coverages
-    jobs = _canonical_jobs()
+    if jobs is None:
+        jobs = _canonical_jobs()
     return jobs + linked_coverages(jobs, list_calendar())
 
 
@@ -5604,8 +5617,11 @@ def _secondary_coverage_has_history(identifier):
 def jobs_list():
     """Jobs Overview con barra de progreso workflow (estilo Studio Ninja)."""
     from datetime import datetime
-    jobs = _operational_jobs()
-    clients = {c['id']: c for c in _canonical_clients()}
+    all_jobs = list_jobs()
+    all_leads = list_leads()
+    canonical_jobs = _canonical_jobs(all_jobs, leads=all_leads)
+    jobs = _operational_jobs(canonical_jobs)
+    clients = {c['id']: c for c in _canonical_clients(jobs=canonical_jobs)}
     payments_by_job = defaultdict(list)
     for p in list_payments():
         payments_by_job[p.get('job_id')].append(p)
@@ -5621,7 +5637,7 @@ def jobs_list():
         if j.get('boda_date') and j.get('status') not in ('Archivado',):
             other_jobs_by_date[j['boda_date']].append(j)
     open_leads_by_date = defaultdict(list)
-    for l in _open_leads():
+    for l in _open_leads(leads=all_leads, jobs=all_jobs):
         if l.get('fecha_tentativa'):
             open_leads_by_date[l['fecha_tentativa']].append(l)
 
@@ -5633,8 +5649,8 @@ def jobs_list():
     # Idem para compute_workflow_steps_for_job: sin esto, el heuristico
     # legacy de _instancia_es_de_la_cuenta() releeria list_jobs()/list_leads()
     # una vez por fila para las instancias sin tenant_id (ver dashboard()).
-    _jobs_job_ids_cache = {j.get('id') for j in list_jobs()}
-    _jobs_lead_ids_cache = {l.get('id') for l in list_leads()}
+    _jobs_job_ids_cache = {j.get('id') for j in all_jobs}
+    _jobs_lead_ids_cache = {l.get('id') for l in all_leads}
 
     for j in jobs:
         try:
