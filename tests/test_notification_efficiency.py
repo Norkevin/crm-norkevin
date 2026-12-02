@@ -43,6 +43,21 @@ def test_workflow_lists_read_templates_once_per_page(client, monkeypatch):
         crm.store._save(table, [dict(id=f'{prefix}-{i}', tenant_id=tenant, nombre=f'Prueba {i}',
             status='Nuevo' if table == 'leads' else 'Confirmado', fecha_tentativa='2028-02-12',
             boda_date='2028-02-12') for i in range(12)])
+    jobs = crm.store._read_raw('jobs')
+    jobs[0]['studio_ninja_workflow'] = [
+        dict(id=f'import-{i}', name=f'Enviar tarea {i}', action_type='send_email',
+             source_stage='LEAD' if i % 2 == 0 else 'JOB', status='pending') for i in range(10)
+    ]
+    crm.store._save('jobs', jobs)
+    workflow_reads = Counter()
+    read = crm.store.get_tenant_dict
+
+    def count_workflow(name, tenant_id=None):
+        if name == 'workflow_templates':
+            workflow_reads[tenant_id] += 1
+        return read(name, tenant_id)
+
+    monkeypatch.setattr(crm.store, 'get_tenant_dict', count_workflow)
     original = crm.store.list
     calls = Counter()
 
@@ -53,7 +68,13 @@ def test_workflow_lists_read_templates_once_per_page(client, monkeypatch):
     monkeypatch.setattr(crm.store, 'list', counted)
     for path in ['/jobs', '/leads']:
         calls.clear()
+        workflow_reads.clear()
         response = client.get(path)
         assert response.status_code == 200 and b'Prueba 11' in response.data
         assert calls['email_templates'] == 1
         assert calls['calendar'] <= 1
+        assert calls['jobs'] == 1
+        assert calls['mail_log'] <= 1
+        assert workflow_reads == {tenant: 2 if path == '/jobs' else 1}
+        if path == '/jobs':
+            assert calls['leads'] == 1 and b'Enviar tarea 1' in response.data
