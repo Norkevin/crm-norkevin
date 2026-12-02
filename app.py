@@ -20,6 +20,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 import notion_sync as ns
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 
 import sys
@@ -613,9 +614,23 @@ def _idempotency_minute_bucket():
     return datetime.now().strftime('%Y%m%d%H%M')
 
 
+def _load_workflow_list_templates():
+    templates = store.list('email_templates')
+    g.workflow_templates = templates
+    g.workflow_templates_by_id = {tpl['id']: tpl for tpl in reversed(templates) if tpl.get('id')}
+
+
+def _workflow_templates():
+    if has_request_context() and hasattr(g, 'workflow_templates'):
+        return g.workflow_templates
+    return store.list('email_templates')
+
+
 def _get_email_template(template_id):
     if not template_id:
         return None
+    if has_request_context() and hasattr(g, 'workflow_templates_by_id'):
+        return g.workflow_templates_by_id.get(template_id)
     return next((tpl for tpl in store.list('email_templates') if tpl.get('id') == template_id), None)
 
 
@@ -1016,7 +1031,30 @@ def _lead_date_conflicts(lead, jobs=None):
     """Active jobs and unreleased blocks reserve dates only in this account."""
     if not lead.get('tenant_id') or not _parse_iso_day(lead.get('fecha_tentativa') or lead.get('fecha_evento')):
         return []
+    key = (lead['tenant_id'], lead.get('id'))
+    if has_request_context() and key in getattr(g, 'list_date_conflicts', {}):
+        return g.list_date_conflicts[key]
     return _lead_date_conflicts_in(lead, _canonical_jobs(jobs), list_calendar())
+
+
+def _conflicts_for_leads(leads, jobs, blocks):
+    # Index only dates requested by the list, even for multi-year blocks.
+    days = sorted({day for lead in leads
+                   if (day := _parse_iso_day(lead.get('fecha_tentativa') or lead.get('fecha_evento')))})
+    jobs_by_day, blocks_by_day = defaultdict(list), defaultdict(list)
+    for rows, field, index in ((jobs, 'boda_date', jobs_by_day), (blocks, 'date', blocks_by_day)):
+        for row in rows:
+            start = _parse_iso_day(row.get(field))
+            if start:
+                end = _parse_iso_day(row.get('end_date')) or start
+                for day in days[bisect_left(days, start):bisect_right(days, end)]:
+                    index[day].append(row)
+    result = {}
+    for lead in leads:
+        day = _parse_iso_day(lead.get('fecha_tentativa') or lead.get('fecha_evento'))
+        result[(lead.get('tenant_id'), lead.get('id'))] = _lead_date_conflicts_in(
+            lead, jobs_by_day.get(day, ()), blocks_by_day.get(day, ()))
+    return result
 
 
 def _lead_date_conflicts_in(lead, jobs, blocks):
@@ -1058,7 +1096,9 @@ def _is_astral_referral(lead):
             return False
     except UnresolvedBrandError:
         return False
-    unavailable_templates = {t['id'] for t in store.list('email_templates')
+    if has_request_context() and hasattr(g, 'referral_leads'):
+        return (lead.get('tenant_id'), lead.get('id')) in g.referral_leads
+    unavailable_templates = {t['id'] for t in _workflow_templates()
                              if t.get('tenant_id') == lead.get('tenant_id')
                              and 'fecha no disponible' in ' '.join((t.get('name') or '').lower().split())}
     return any(mail.get('lead_id') == lead['id'] and mail.get('tenant_id') == lead.get('tenant_id')
@@ -1164,18 +1204,18 @@ def _lead_step_email_template(lead, step_id, template_id, jobs=None):
     template = _get_email_template(template_id)
     if step_id in NORKEVIN_FOLLOWUP_TEMPLATES_2028 and _lead_packages_from_2028(lead, 'envio_paquetes'):
         # Only active variants participate; existing delivery states stay untouched.
-        return next((item for item in store.list('email_templates')
+        return next((item for item in _workflow_templates()
                      if item.get('tenant_id') == lead.get('tenant_id') and item.get('activo', True)
                      and ' '.join((item.get('name') or '').casefold().split()) == NORKEVIN_FOLLOWUP_TEMPLATES_2028[step_id]
                      and (item.get('cuerpo') or '').strip()), template)
     if not _lead_packages_unavailable(lead, step_id, jobs):
         if _lead_packages_from_2028(lead, step_id):
-            return next((item for item in store.list('email_templates')
+            return next((item for item in _workflow_templates()
                          if item.get('tenant_id') == lead.get('tenant_id') and item.get('activo', True)
                          and ' '.join((item.get('name') or '').casefold().split()) == 'paquetes de boda norkevin 2028'
                          and (item.get('cuerpo') or '').strip()), None)
         return template
-    return next((item for item in store.list('email_templates')
+    return next((item for item in _workflow_templates()
                  if item.get('tenant_id') == lead.get('tenant_id') and item.get('activo', True)
                  and 'fecha no disponible' in ' '.join((item.get('name') or '').lower().split())
                  and (item.get('cuerpo') or '').strip()), None)
@@ -2270,12 +2310,13 @@ def _build_recent_notifications(tenant_id, limit=5, *, strict=False):
             key=lambda lead: str(lead.get('created') or lead.get('updated') or ''),
             reverse=True
         )
+        conflicts = _conflicts_for_leads(latest_leads, canonical_jobs, blocks)
         for lead in latest_leads:
             name = lead.get('nombre') or 'Nuevo lead'
             recent_notifications.append({
                 'id': f"lead-{lead.get('id')}",
                 'type': 'lead',
-                'title': f'Nuevo lead: {name}' + (' · Fecha ocupada: ' + _format_date_es(lead.get('fecha_tentativa') or lead.get('fecha_evento')) if _lead_date_conflicts_in(lead, canonical_jobs, blocks) else ''),
+                'title': f'Nuevo lead: {name}' + (' · Fecha ocupada: ' + _format_date_es(lead.get('fecha_tentativa') or lead.get('fecha_evento')) if conflicts[(lead.get('tenant_id'), lead.get('id'))] else ''),
                 **(_notification_moment(lead.get('created'), lead.get('created_time')) if lead.get('created_time') or len(str(lead.get('created') or '')) > 10 else arrivals.get(lead.get('id'), _notification_moment(lead.get('created')))),
                 'age': lead.get('age') or '',
                 'url': f"/leads/{lead.get('id')}",
@@ -4076,6 +4117,14 @@ def leads_list():
     repeat_matches = _lead_repeat_matches(all_leads)
     canonical_jobs = _canonical_jobs(jobs, leads=all_leads)
     calendar = list_calendar()
+    _load_workflow_list_templates()
+    g.list_date_conflicts = _conflicts_for_leads(leads, canonical_jobs, calendar)
+    unavailable_templates = {(t.get('tenant_id'), t.get('id')) for t in g.workflow_templates
+                             if 'fecha no disponible' in ' '.join((t.get('name') or '').lower().split())}
+    g.referral_leads = {(m.get('tenant_id'), m.get('lead_id'))
+                        for table in ('pending_emails', 'mail_log') for m in store.list(table)
+                        if (m.get('tenant_id'), m.get('template_id')) in unavailable_templates
+                        and m.get('status') != 'discarded'}
     last_mail_by_lead = {}
     for mail in get_tracker().log:
         lead_id = mail.get('lead_id')
@@ -4126,7 +4175,7 @@ def leads_list():
                 lead['created_display'] = lead['created']
         fecha = lead.get('fecha_tentativa')
         lead['boda_date_display'] = _format_pretty_date(fecha) if fecha else None
-        conflicts = _lead_date_conflicts_in(lead, canonical_jobs, calendar)
+        conflicts = g.list_date_conflicts[(lead.get('tenant_id'), lead.get('id'))]
         conflict_job = conflicts[0].get('nombre') if conflicts else None
         lead['date_conflict'] = conflict_job
         lead['date_conflict_details'] = [_date_conflict_detail(other, 'block' if other.get('type') == 'block' else 'job') for other in conflicts]
@@ -4151,7 +4200,7 @@ def leads_list():
                 lead['last_mail_chip'] = ('gray', {'pending': ('En cola' if _workflow_mail_auto_enabled(last.get('tenant_id')) else 'Pendiente de aprobación'), 'sending': 'Enviando', 'failed': 'Falló el envío', 'blocked': 'Bloqueado', 'discarded': 'Descartado', 'bounced': 'Rebotó'}.get(last.get('status'), 'Registrado'))
 
     leads = _leads_newest_first(leads)
-    email_templates = [tpl for tpl in store.list('email_templates') if tpl.get('activo', True)]
+    email_templates = [tpl for tpl in g.workflow_templates if tpl.get('activo', True)]
     return render_template('leads.html', leads=leads, conflict_peers=peers, email_templates=email_templates,
                           lead_sources=_configured_lead_sources())
 
@@ -5567,6 +5616,7 @@ def jobs_list():
     # esta preguntando por esa misma fecha (util para saber si conviene
     # ofrecerle otro dia antes de que avance mas).
     other_jobs_by_date = defaultdict(list)
+    _load_workflow_list_templates()
     for j in jobs:
         if j.get('boda_date') and j.get('status') not in ('Archivado',):
             other_jobs_by_date[j['boda_date']].append(j)
