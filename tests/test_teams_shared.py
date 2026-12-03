@@ -42,11 +42,26 @@ def test_one_portal_two_brands_independent_records_and_commands(shared):
     coverage(store, a, other, 'astral-job', slot='Video')
     run(store, 'member', 'brand-b', name='Unrelated brand', email=p['email'], role='Foto')
     visitor = member_client(app, owner, p)
-    left = visitor.get('/teams-portal/summary').get_json()
+    combined = visitor.get('/teams-portal/summary').get_json()
+    assert combined['brand'] == 'all'
+    assert {r['id'] for r in combined['assignments']} == {first['id'], second['id']}
+    left = visitor.get('/teams-portal/summary?brand=norkevin').get_json()
     right = visitor.get('/teams-portal/summary?brand=astral').get_json()
     assert left['member']['id'] == p['id'] and right['member']['id'] == q['id']
     assert [r['id'] for r in left['assignments']] == [first['id']]
     assert [r['id'] for r in right['assignments']] == [second['id']]
+    assert combined['fee_summary']['amount'] == left['fee_summary']['amount'] + right['fee_summary']['amount']
+    assert combined['totals']['pending'] == left['totals']['pending'] + right['totals']['pending']
+    overview = visitor.get('/teams-portal/').get_data(as_text=True)
+    assert 'aria-current="page">Todas las marcas' in overview
+    for key in ('norkevin', 'astral'):
+        assert f'job_id={key}-job&amp;brand={key}' in overview
+    assert 'Other person' not in str(combined) and 'Unrelated brand' not in str(combined)
+    fragment = visitor.get('/teams-portal/?brand=all&view=calendar&month=2026-11',
+                           headers={'X-Calendar-Fragment':'1'}).get_data(as_text=True)
+    assert 'astral wedding' in fragment and 'norkevin wedding' in fragment
+    ics = visitor.get('/teams-portal/calendar.ics?brand=all').get_data(as_text=True)
+    assert 'norkevin wedding' in ics and 'astral wedding' in ics
     assert {b['key'] for b in right['brands']} == {'norkevin', 'astral'}
     assert 'Other person' not in str(right) and 'Unrelated brand' not in str(right)
     page = visitor.get('/teams-portal/?brand=astral').get_data(as_text=True)
@@ -196,6 +211,9 @@ def test_owner_preview_shows_both_own_weddings_but_cannot_answer_or_change_owner
     with owner.session_transaction() as s:
         s.update(tenant_id=tenant,user_email=email)
     assert owner.get('/teams/preview/'+person['id']).status_code == 302
+    combined = owner.get('/teams-portal/summary').get_json()
+    assert combined['brand'] == 'all' and {r['id'] for r in combined['assignments']} == {first['id'], second['id']}
+    assert owner.get('/teams-portal/').status_code == 200
     for brand, expected_person, expected_coverage in [('norkevin',p,first),('astral',q,second)]:
         summary = owner.get('/teams-portal/summary?brand='+brand).get_json()
         assert summary['preview'] and summary['member']['id'] == expected_person['id']
