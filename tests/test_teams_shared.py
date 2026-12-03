@@ -89,6 +89,26 @@ def test_one_portal_two_brands_independent_records_and_commands(shared):
     assert {c['job_id'] for c in own['costs']} == {'norkevin-job'}
 
 
+def test_combined_receipt_opens_in_its_issuing_brand(shared):
+    app, owner, _, store, n, a, p, q = shared
+    coverage(store, n, p, 'norkevin-job')
+    coverage(store, a, q, 'astral-job')
+    cost = records(store, 'cost', a)[0]
+    if cost['status'] == 'estimado':
+        run(store, 'cost_status', a, id=cost['id'], version=cost['version'], status='aprobado')
+    payment = run(store, 'payment', a, amount='500', allocations=[dict(cost_id=cost['id'], amount='500')],
+                  effective_date='2026-10-05', method='Transferencia', reference='Prueba',
+                  file_name='comprobante.txt', file_data='cHJ1ZWJh')
+    visitor = member_client(app, owner, p)
+    data = visitor.get('/teams-portal/summary?year=all').get_json()
+    assert data['fee_summary']['paid'] == data['history_fee_total'] == 50000
+    page = visitor.get('/teams-portal/?year=all').get_data(as_text=True)
+    receipt = '/teams-portal/payments/' + payment['id'] + '/download'
+    assert receipt + '?brand=astral' in page
+    assert visitor.get(receipt + '?brand=astral').data == b'prueba'
+    assert visitor.get(receipt + '?brand=norkevin').status_code == 404
+
+
 def test_revocation_and_identity_changes_do_not_reopen_through_other_brand(shared):
     app, owner, crm, store, n, a, p, q = shared
     visitor = member_client(app, owner, p)
