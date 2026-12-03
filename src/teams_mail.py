@@ -2,10 +2,9 @@
 import hashlib
 import secrets
 import re
-from datetime import datetime, timedelta
 
 from src import gmail_delivery
-from src.teams import LOCAL_ZONE, TeamsError, now
+from src.teams import TeamsError, now
 
 
 def issue_code(store, tenant, member, actor):
@@ -16,7 +15,7 @@ def issue_code(store, tenant, member, actor):
             raise TeamsError('El acceso del trabajador cambió. Recarga su ficha.', 409)
         store.save(db, tenant, 'access', dict(id=hashlib.sha256(token.encode()).hexdigest(),
                    member_id=member['id'], access_version=member.get('access_version', 1),
-                   expires=(datetime.now(LOCAL_ZONE) + timedelta(hours=24)).isoformat(), used=False))
+                   reusable=True, used=False))
         store.create(db, tenant, 'audit', action='access_issue', actor=actor,
                      created_at=now(), before=None, after=dict(id=member['id']))
     return token
@@ -59,8 +58,8 @@ def send_portal_email(store, tenant, member, origin, actor, *, event=None, calen
         if calendar_url:
             lines += ['Revisar invitación en Google Calendar:', calendar_url]
     lines += ['Tu correo: '+member['email'], 'No necesitas contraseña.', 'Abre tu portal personal para revisar tus bodas, condiciones, gastos y documentos:', link,
-              'Este enlace es privado. No lo reenvíes.' if invitation else 'Este enlace es privado, se usa una sola vez y caduca en 24 horas. No lo reenvíes.',
-              'Si caduca, pide un nuevo acceso al responsable. Acepta tu asignación dentro del portal.']
+              'Puedes volver a abrir este enlace desde tu teléfono o computadora. Guárdalo solo para ti.',
+              'Puedes responder a tus asignaciones dentro del portal.']
     body = '\n\n'.join(filter(None, lines))
     with store.transaction() as db:
         mail = store.create(db, tenant, 'team_mail', job_id=job_id, member_id=member['id'],

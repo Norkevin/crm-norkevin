@@ -514,7 +514,7 @@ def test_portal_private_views_documents_csrf_and_revocation(web):
     assert owner.get('/teams-portal/summary').status_code == 403
 
 
-def test_individual_code_one_use_expiration_no_plaintext_storage(web):
+def test_individual_link_reentry_explicit_expiration_no_plaintext_storage(web):
     import hashlib
     from datetime import datetime, timedelta
     from src.teams import LOCAL_ZONE
@@ -533,7 +533,7 @@ def test_individual_code_one_use_expiration_no_plaintext_storage(web):
     assert client.get('/teams').status_code == 404
     second = application.test_client(); second.get('/teams-portal/login')
     with second.session_transaction() as s: csrf2 = s['teams_login_csrf']
-    assert b'caducado' in second.post('/teams-portal/login',data=dict(csrf=csrf2,code=code)).data
+    assert second.post('/teams-portal/login',data=dict(csrf=csrf2,code=code)).status_code == 302
     issued = owner.post('/api/teams/access',headers={'X-Teams-CSRF':'csrf'},json=dict(member_id=person['id'])).get_json()['code']
     with store.transaction() as db:
         access = store.get(db,'brand-a','access',hashlib.sha256(issued.encode()).hexdigest())
@@ -1432,7 +1432,7 @@ def test_individual_and_general_expenses_edit_and_portal_isolation(web):
         assert response.status_code == 200
 
 
-def test_portal_email_scoped_single_use_and_idempotent(web, monkeypatch):
+def test_portal_email_scoped_reusable_and_idempotent(web, monkeypatch):
     import hashlib, re
     from src import gmail_delivery
     application, owner, _ = web; store = application.extensions['teams']; person = member(store)
@@ -1455,13 +1455,13 @@ def test_portal_email_scoped_single_use_and_idempotent(web, monkeypatch):
     worker = application.test_client(); worker.get('/teams-portal/login')
     with worker.session_transaction() as state: csrf = state['teams_login_csrf']
     assert worker.post('/teams-portal/login', data={'csrf':csrf, 'code':token}).status_code == 302
-    assert worker.post('/teams-portal/login', data={'csrf':csrf, 'code':token}).status_code == 200
+    assert worker.post('/teams-portal/login', data={'csrf':csrf, 'code':token}).status_code == 302
     assert send(dict(payload, member_id=member(store, 'brand-b')['id'], key='cross-brand')).status_code == 404
     monkeypatch.setattr(gmail_delivery, 'send_gmail', lambda *args, **kwargs: (False, 'private provider error'))
     failed = send(dict(payload, key='failed-email'))
     assert failed.status_code == 502 and 'private provider error' not in failed.get_data(as_text=True)
     assert send(dict(payload, key='failed-email')).status_code == 409
-    assert all(code['used'] for code in records(store, 'access'))
+    assert [code['used'] for code in records(store, 'access')] == [False, True]
 
 
 def test_annual_report_defaults_to_current_year_and_history_includes_undated(web):
@@ -1785,7 +1785,7 @@ def test_calendar_portal_rejects_invalid_access(web, invalid):
     visitor=application.test_client();visitor.get('/teams-portal/login')
     with visitor.session_transaction() as session: csrf=session['teams_login_csrf']
     result=visitor.post('/teams-portal/login',data={'code':token,'csrf':csrf})
-    assert result.status_code == 200 and 'Código inválido' in result.get_data(as_text=True)
+    assert result.status_code == 200 and 'Enlace inválido' in result.get_data(as_text=True)
     with visitor.session_transaction() as session: assert not session.get('teams_member_id')
 
 

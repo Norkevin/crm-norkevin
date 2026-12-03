@@ -362,7 +362,7 @@
         section.querySelector('[data-copy-access]').disabled = false;
         section.querySelector('[data-share-access]').disabled = false;
         create.textContent = 'Crear otro enlace';
-        section.querySelector('[data-share-text]').value = `Hola, ${section.dataset.memberName}. Te comparto tu acceso personal al equipo de ${section.dataset.brandName}: ${link}. Ahí podés consultar tus coberturas, horarios, documentos y pagos. El enlace de entrada caduca en 24 horas y se usa una vez.`;
+        section.querySelector('[data-share-text]').value = `Hola, ${section.dataset.memberName}. Te comparto tu acceso personal al equipo de ${section.dataset.brandName}: ${link}\n\nPodés volver a abrirlo desde tu teléfono o computadora para consultar tus coberturas y pagos. Es privado y no necesitás contraseña.`;
         section.querySelector('[data-share-message]').hidden = true;
       } catch (error) { showError(error.message); }
       finally { create.disabled = false; }

@@ -36,7 +36,7 @@ _TMP_DATA_DIR = None
 def teams_clock(monkeypatch):
     """Use the same instant for the fixed November weddings and their invitations."""
     from datetime import datetime, timezone
-    from src import teams, teams_calendar, teams_calendar_routes, teams_features, teams_mail, teams_portal
+    from src import teams, teams_calendar, teams_calendar_routes, teams_features, teams_portal
 
     class Clock(datetime):
         instant = datetime(2026, 10, 13, 16, tzinfo=timezone.utc)
@@ -46,7 +46,7 @@ def teams_clock(monkeypatch):
             local = cls.instant.astimezone(tz)
             return local if tz is not None else local.replace(tzinfo=None)
 
-    for module in (teams, teams_calendar, teams_calendar_routes, teams_features, teams_mail, teams_portal):
+    for module in (teams, teams_calendar, teams_calendar_routes, teams_features, teams_portal):
         monkeypatch.setattr(module, 'datetime', Clock)
     return Clock
 
