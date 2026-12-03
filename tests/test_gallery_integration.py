@@ -162,3 +162,28 @@ def test_active_gallery_browse_prioritizes_deliveries_and_search_keeps_inactive(
     assert [j['id'] for j in search['jobs']] == ['completed']
     assert 'amount' not in str(payload)
     assert 'amount' not in str(search)
+
+
+def test_questionnaire_delivery_contacts_are_scoped_and_deduplicated(client, monkeypatch):
+    tenant = 'tenant-norkevin'
+    def records(table):
+        if table != 'questionnaires':
+            return _records(table)
+        return [
+            {'tenant_id': tenant, 'job_id': 'job-astral-1', 'status': 'Respondido',
+             'answers': {'email_novia': 'ANA@example.com', 'nombre_novio': 'Luis',
+                         'email_novio': 'otra@example.com; malformado',
+                         'notas': 'proveedor@example.com'}},
+            {'tenant_id': tenant, 'job_id': 'job-astral-1', 'status': 'Draft',
+             'answers': {'email_novia': 'borrador@example.com'}},
+            {'tenant_id': 'tenant-norkevin-photography', 'job_id': 'job-astral-1',
+             'status': 'Respondido', 'answers': {'email_novia': 'otra-marca@example.com'}},
+        ]
+    monkeypatch.setenv('GALLERY_INTEGRATION_TOKEN', 'test-gallery-token')
+    monkeypatch.setattr(app_module.store, '_read_raw', records)
+    response = client.get('/api/integrations/gallery/jobs?brand=astral&q=2026-09-12',
+                          headers={'Authorization': 'Bearer test-gallery-token'})
+    assert response.status_code == 200
+    contacts = response.get_json()['jobs'][0]['contacts']
+    assert [c['email'] for c in contacts] == ['ana@example.com', 'luis@example.com', 'otra@example.com']
+    assert contacts[-1]['role'] == 'Cuestionario · novio'

@@ -2984,6 +2984,27 @@ def api_gallery_job_search():
             reason='integracion de galeria (token servidor-a-servidor)')
     }
 
+    # A questionnaire started from a lead may predate its job. Only use that
+    # association if the lead belongs to a single job within this brand.
+    jobs_by_lead = defaultdict(list)
+    for job in jobs:
+        if job.get('lead_id'):
+            jobs_by_lead[job['lead_id']].append(job['id'])
+    completed_forms = {}
+    for form in store.list_privileged('questionnaires', tenant_id=gallery_tenant_id,
+                                      reason='correos de entrega del cuestionario respondido'):
+        if form.get('status') != 'Respondido':
+            continue
+        job_id = form.get('job_id')
+        if not job_id:
+            linked_jobs = jobs_by_lead.get(form.get('lead_id'), [])
+            if len(linked_jobs) != 1:
+                continue
+            job_id = linked_jobs[0]
+        stamp = form.get('answered_at') or form.get('saved_at') or form.get('created') or ''
+        if job_id not in completed_forms or stamp > completed_forms[job_id][0]:
+            completed_forms[job_id] = (stamp, form.get('answers') or {})
+
     active_only = browse_all and request.args.get('active') == '1'
     today = datetime.now(ZoneInfo('America/Guatemala')).date()
     payments_by_job = defaultdict(list)
@@ -3028,6 +3049,19 @@ def api_gallery_job_search():
                 'email': lead_email,
                 'role': 'Contacto del lead',
             })
+
+        answers = completed_forms.get(job.get('id'), ('', {}))[1]
+        for partner in ('novia', 'novio'):
+            value = answers.get('email_' + partner)
+            if not isinstance(value, str):
+                continue
+            # Some legacy questionnaires accepted more than one address per field.
+            for email in re.split(r'[\s,;]+', _norm_email(value)):
+                if email in seen or not re.fullmatch(r'[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+', email):
+                    continue
+                seen.add(email)
+                contacts.append({'name': answers.get('nombre_' + partner) or partner.capitalize(),
+                                 'email': email, 'role': 'Cuestionario · ' + partner})
 
         searchable = ' '.join([
             str(job.get('nombre') or ''),
