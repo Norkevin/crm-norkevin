@@ -283,6 +283,11 @@
   });
   document.querySelectorAll('[data-job-tab]').forEach(button => {
     const activate = () => {
+      for (const link of document.querySelectorAll('.ft-portal .ft-brand-tabs a')) {
+        const url = new URL(link.href);
+        url.searchParams.set('tab', button.dataset.jobTab);
+        link.href = url.href;
+      }
       localState.set(`flow-teams-tab:${location.pathname}`, button.dataset.jobTab);
       document.querySelectorAll('[data-job-tab]').forEach(tab => {
         const selected = tab === button;
@@ -309,7 +314,7 @@
   const rememberedTab = new URLSearchParams(location.search).get('tab') || localState.get(`flow-teams-tab:${location.pathname}`);
   const restoreTab = [...document.querySelectorAll('[data-job-tab]')]
     .find(button => button.dataset.jobTab === rememberedTab);
-  if (restoreTab && !window.flowTeamsPortalOverview) restoreTab.click();
+  if (restoreTab && (!window.flowTeamsPortalOverview || new URLSearchParams(location.search).has('tab'))) restoreTab.click();
   const copyText = async text => {
     try { await navigator.clipboard.writeText(text); }
     catch (_) { throw new Error('No se pudo copiar. Selecciona el enlace o mensaje y cópialo manualmente.'); }

@@ -1,6 +1,7 @@
 """Private collaborator portal with independent, scoped member authentication."""
 import base64
 import calendar
+from contextlib import contextmanager
 import hashlib
 import json
 import re
@@ -67,7 +68,7 @@ def wedding_agenda(weddings, today, args):
                 previous_month=(first - timedelta(days=1)).isoformat()[:7],
                 next_month=(first + timedelta(days=32)).replace(day=1).isoformat()[:7],
                 today=today, today_month=today[:7], weeks=weeks, selected_day=selected_day,
-                selected_events=selected_events, month_count=len({j['id'] for cell in month_events for j in cell['events']}),
+                selected_events=selected_events, month_count=len({(j.get('brand'), j['id']) for cell in month_events for j in cell['events']}),
                 next_wedding=upcoming[0] if upcoming else None)
 
 
@@ -175,7 +176,13 @@ def register_portal(app, owner_blueprint, store, crm_store, owner_job_reader):
             name='Norkevin Foto' if b and b.brand_key == 'norkevin' else 'Astral Films' if b else 'Mi equipo',
             tenant=t, member_id=p['id']) for t, b, p in choices]
         selected = request.args.get('brand')
-        if selected:
+        overview = (request.endpoint in ('teams_portal.page', 'teams_portal.summary', 'teams_portal.member_calendar')
+                    and not request.args.get('job_id'))
+        if selected == 'all' and not overview:
+            abort(400)
+        g.portal_combined = overview and len(choices) > 1 and selected in (None, '', 'all')
+        g.portal_members = {t: person for t, _, person in choices}
+        if selected and selected != 'all':
             target = next((c for c in g.teams_portal_brands if c['key'] == selected), None)
             if not target:
                 abort(403)
@@ -193,7 +200,9 @@ def register_portal(app, owner_blueprint, store, crm_store, owner_job_reader):
     def portal_brand_urls(endpoint, values):
         if (endpoint.startswith('teams_portal.') and endpoint not in ('teams_portal.login', 'teams_portal.calendar_document')
                 and getattr(g, 'teams_portal_brand', 'current') != 'current'):
-            values.setdefault('brand', g.teams_portal_brand)
+            default = 'all' if (getattr(g, 'portal_combined', False) and
+                                endpoint in ('teams_portal.page', 'teams_portal.summary', 'teams_portal.member_calendar')) else g.teams_portal_brand
+            values.setdefault('brand', default)
 
     @entry.after_request
     @portal.after_request
@@ -580,11 +589,66 @@ def register_portal(app, owner_blueprint, store, crm_store, owner_job_reader):
                     brands=[dict(key=b['key'], name=b['name']) for b in g.teams_portal_brands], brand=g.teams_portal_brand,
                     preview=bool(session.get('teams_member_preview')))
 
+    @contextmanager
+    def brand_scope(brand):
+        original = g.teams_portal_tenant, g.teams_member, g.teams_portal_brand
+        g.teams_portal_tenant = brand['tenant']
+        g.teams_member = g.portal_members[brand['tenant']]
+        g.teams_portal_brand = brand['key']
+        try:
+            yield
+        finally:
+            g.teams_portal_tenant, g.teams_member, g.teams_portal_brand = original
+
+    def overview_state(calendar_only=False):
+        if not g.portal_combined:
+            return state(calendar_only)
+        parts = []
+        for brand in g.teams_portal_brands:
+            with brand_scope(brand):
+                part = state(calendar_only)
+            for key in ('wedding_options', 'documents', 'history', 'costs', 'financial_jobs', 'availability', 'expense_requests'):
+                for row in part.get(key, []):
+                    row['brand'] = brand['key']
+                    row['brand_label'] = brand['name']
+            job_names = {row['id']: row['display_name'] for row in part['wedding_options']}
+            for doc in part.get('documents', []):
+                doc['wedding_name'] = job_names.get(doc['job_id'], '')
+            movements = [m for cost in part.get('costs', []) for m in cost['movements']]
+            for movement in [*part.get('history', []), *movements]:
+                movement['brand'] = brand['key']
+                movement['job_names'] = {key: job_names.get(key, '') for key in movement['job_ids']}
+            parts.append(part)
+        merged = dict(parts[0], brand='all')
+        for key in ('wedding_options', 'assignments', 'documents', 'costs', 'advances', 'tasks', 'expense_requests',
+                    'availability', 'financial_jobs', 'history', 'upcoming_assignments', 'past_assignments'):
+            if key in merged:
+                merged[key] = [row for part in parts for row in part[key]]
+        today = datetime.now(teams_zone(crm_store, g.teams_portal_tenant)).date().isoformat()
+        merged['wedding_options'].sort(key=lambda j: (j['day'] < today, j['day'], j['display_name']))
+        if calendar_only:
+            return merged
+        merged['history'].sort(key=lambda row: row.get('date') or '', reverse=True)
+        merged['financial_jobs'].sort(key=lambda row: row.get('day') or '')
+        merged['upcoming_assignments'].sort(key=lambda row: row['start'])
+        merged['past_assignments'].sort(key=lambda row: row['start'], reverse=True)
+        merged['history_years'] = sorted({year for part in parts for year in part['history_years']}, reverse=True)
+        for key in ('history_total', 'history_count', 'history_fee_total', 'history_fee_count', 'history_reimbursements'):
+            merged[key] = sum(part[key] for part in parts)
+        merged['totals'] = {key: sum(part['totals'][key] for part in parts) for key in merged['totals']}
+        fees = {key: sum(part['fee_summary'][key] for part in parts)
+                for key in ('amount', 'paid', 'pending', 'count', 'unconfirmed', 'advance_paid')}
+        fees['overpaid'] = any(part['fee_summary']['overpaid'] for part in parts)
+        fees['due_date'] = min((part['fee_summary']['due_date'] for part in parts if part['fee_summary']['due_date']), default='')
+        fees['progress'] = round(fees['paid'] * 100 / fees['amount'], 1) if fees['amount'] else None
+        merged['fee_summary'] = fees
+        return merged
+
     @portal.route('')
     @portal.route('/')
     def page():
         fragment = request.headers.get('X-Calendar-Fragment') == '1'
-        data = state(calendar_only=fragment)
+        data = overview_state(calendar_only=fragment)
         today = datetime.now(teams_zone(crm_store, g.teams_portal_tenant)).date().isoformat()
         agenda = wedding_agenda(data['wedding_options'], today, request.args)
         if fragment:
@@ -593,7 +657,7 @@ def register_portal(app, owner_blueprint, store, crm_store, owner_job_reader):
 
     @portal.route('/summary')
     def summary():
-        return jsonify(state())
+        return jsonify(overview_state())
 
     @portal.route('/command', methods=['POST'])
     def command():
@@ -750,8 +814,7 @@ def register_portal(app, owner_blueprint, store, crm_store, owner_job_reader):
             file_fields(data)
         return jsonify(store.command(session['tenant_id'], session['user_email'], data, owner_job_reader))
 
-    @portal.route('/calendar.ics')
-    def member_calendar():
+    def calendar_rows():
         with store.transaction() as db:
             assignments = [a for a in store.records(db, g.teams_portal_tenant, 'assignment') if a['member_id'] == g.teams_member['id']
                            and a['status'] in VISIBLE_ASSIGNMENTS]
@@ -766,6 +829,19 @@ def register_portal(app, owner_blueprint, store, crm_store, owner_job_reader):
         jobs = {a['job_id']: read_job(a['job_id']) for a in assignments}
         assignments = [a for a in assignments if jobs[a['job_id']].get('status') not in ('Cancelado', 'Archivado')
                        and a['job_day'] == jobs[a['job_id']].get('boda_date')]
+        return assignments, jobs
+
+    @portal.route('/calendar.ics')
+    def member_calendar():
+        if g.portal_combined:
+            assignments, jobs = [], {}
+            for brand in g.teams_portal_brands:
+                with brand_scope(brand):
+                    rows, local_jobs = calendar_rows()
+                jobs.update({(brand['key'], key): job for key, job in local_jobs.items()})
+                assignments.extend(dict(row, job_id=(brand['key'], row['job_id'])) for row in rows)
+        else:
+            assignments, jobs = calendar_rows()
         return send_file(BytesIO(calendar_text(assignments, jobs).encode()), mimetype='text/calendar',
                          as_attachment=True, download_name='mis-coberturas.ics', max_age=0)
 
