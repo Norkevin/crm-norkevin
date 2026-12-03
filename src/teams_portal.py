@@ -4,6 +4,7 @@ import calendar
 from contextlib import contextmanager
 import hashlib
 import json
+import os
 import re
 from datetime import date, datetime, timedelta, timezone
 from io import BytesIO
@@ -254,12 +255,11 @@ def register_portal(app, owner_blueprint, store, crm_store, owner_job_reader):
         token = issue_code(store, session['tenant_id'], member, session['user_email'])
         # The raw code is returned once; owner copies and persisted access records omit it.
         return jsonify(ok=True, code=token, login_url=url_for('teams_entry.enter', token=token, _external=True),
-                       message='Enlace privado de un solo uso. Caduca en 24 horas. No se ha enviado.')
+                       message='Enlace personal listo para compartir. Se puede volver a abrir desde cualquier dispositivo.')
 
     @owner_blueprint.route('/api/teams/access/email', methods=['POST'])
     def email_access():
         from src.teams_mail import send_portal_email
-        import os
         if app.config.get('FLOW_TEAMS_LOCAL'):
             raise TeamsError('El entorno de pruebas no envía correos.')
         data = request.get_json(silent=True)
@@ -294,7 +294,7 @@ def register_portal(app, owner_blueprint, store, crm_store, owner_job_reader):
         with store.transaction() as db:
             delivery.update(status='sent', message_id=message_id, sent_at=now())
             store.save(db, tenant, 'portal_delivery', delivery)
-        return jsonify(ok=True, warnings=['Acceso personal enviado a ' + member['email'] + '. El enlace dura 24 horas.'])
+        return jsonify(ok=True, warnings=['Acceso personal enviado a ' + member['email'] + '.'])
 
     def calendar_identity(db, invitation):
         tenant = invitation['tenant']
@@ -313,11 +313,65 @@ def register_portal(app, owner_blueprint, store, crm_store, owner_job_reader):
                  and job and job.get('status') not in ('Cancelado', 'Archivado'))
         return (tenant, person, coverage) if valid else None
 
-    @entry.route('/p/<token>')
+    def personal_access(db, identifier):
+        row = db.execute("SELECT tenant,payload FROM entities WHERE kind='access' AND id=?", (identifier,)).fetchone()
+        if row:
+            access = json.loads(row['payload'])
+            tenant = row['tenant']
+            try:
+                person = store.get(db, tenant, 'member', access['member_id'])
+            except TeamsError as error:
+                if error.status == 404:
+                    return None
+                raise
+            if person['active'] and person.get('access_version', 1) == access['access_version']:
+                return tenant, person, access
+        return None
+
+    def usable(access):
+        if access['used']:
+            return False
+        if 'expires' in access:
+            return access['expires'] > now()
+        return access.get('reusable') is True
+
+    def can_renew(person, access):
+        from src.teams_calendar import valid_invitation_email
+        return (not access.get('reusable') and not usable(access)
+                and not app.config.get('FLOW_TEAMS_LOCAL') and valid_invitation_email(person.get('email', '')))
+
+    def renew_personal_link(identifier):
+        from src.teams_mail import send_portal_email
+        csrf = session.get('teams_login_csrf')
+        if not csrf or not secrets.compare_digest(csrf.encode(), request.form.get('csrf', '').encode()):
+            abort(403)
+        with store.transaction() as db:
+            identity = personal_access(db, identifier)
+            if not identity:
+                abort(404)
+            tenant, person, access = identity
+            if not can_renew(person, access):
+                abort(404)
+            moment = datetime.now(LOCAL_ZONE)
+            # Reserve before sending so concurrent clicks on any old link generate only one email.
+            row = db.execute("SELECT payload FROM entities WHERE kind='portal_renewal' AND tenant=? AND id=?",
+                             (tenant, person['id'])).fetchone()
+            if row and json.loads(row['payload'])['retry_after'] > moment.isoformat():
+                return render_template('teams_portal.html', login=True, notice='Ya solicitaste un enlace. Revisa tu correo o vuelve a intentarlo en unos minutos.')
+            store.save(db, tenant, 'portal_renewal', dict(id=person['id'], retry_after=(moment + timedelta(minutes=5)).isoformat()))
+        try:
+            send_portal_email(store, tenant, person, os.environ.get('APP_BASE_URL', 'https://flowingcrm.com'), 'portal')
+        except TeamsError:
+            return render_template('teams_portal.html', login=True, error='No se pudo confirmar el envío. Revisa tu correo o solicita un enlace al responsable.'), 502
+        return render_template('teams_portal.html', login=True, notice='Revisa tu correo. Te enviamos un enlace personal que puedes volver a abrir.')
+
+    @entry.route('/p/<token>', methods=['GET', 'POST'])
     def enter(token):
         if len(token) not in (22, 43):
             abort(404)
         identifier = hashlib.sha256(token.encode()).hexdigest()
+        if request.method == 'POST':
+            return renew_personal_link(identifier)
         session.setdefault('teams_login_csrf', secrets.token_urlsafe(32))
         with store.transaction() as db:
             row = db.execute("SELECT tenant,payload FROM entities WHERE kind='calendar_access' AND id=?", (identifier,)).fetchone()
@@ -331,18 +385,20 @@ def register_portal(app, owner_blueprint, store, crm_store, owner_job_reader):
                 except (TeamsError, KeyError, TypeError, ValueError):
                     pass
             else:
-                row = db.execute("SELECT tenant,payload FROM entities WHERE kind='access' AND id=?", (identifier,)).fetchone()
-                if row:
-                    access = json.loads(row['payload'])
-                    person = store.get(db, row['tenant'], 'member', access['member_id'])
-                    if (person['active'] and access['expires'] > now()
-                            and access['access_version'] == person.get('access_version', 1)):
-                        if not access['used']:
-                            return render_template('teams_portal.html', login=True, csrf=session['teams_login_csrf'], auto_code=token)
-                        if (session.get('teams_member_id') == person['id'] and session.get('teams_member_tenant') == row['tenant']
-                                and session.get('teams_member_access_version') == person.get('access_version', 1)
-                                and not session.get('teams_member_preview')):
+                identity = personal_access(db, identifier)
+                if identity:
+                    tenant, person, access = identity
+                    if usable(access):
+                        if access.get('reusable'):
+                            bind_member(tenant, person, db=db)
                             return redirect(url_for('teams_portal.page'))
+                        return render_template('teams_portal.html', login=True, csrf=session['teams_login_csrf'], auto_code=token)
+                    if (session.get('teams_member_id') == person['id'] and session.get('teams_member_tenant') == tenant
+                            and session.get('teams_member_access_version') == person.get('access_version', 1)
+                            and not session.get('teams_member_preview')):
+                        return redirect(url_for('teams_portal.page'))
+                    if can_renew(person, access):
+                        return render_template('teams_portal.html', login=True, csrf=session['teams_login_csrf'], renew_token=token)
         return render_template('teams_portal.html', login=True, csrf=session['teams_login_csrf'],
                                error='Enlace inválido o caducado. Solicita un nuevo acceso al responsable.')
 
@@ -376,21 +432,23 @@ def register_portal(app, owner_blueprint, store, crm_store, owner_job_reader):
                         return redirect(url_for('teams_portal.page', job_id=coverage['job_id']))
                 except (BadData, TeamsError, KeyError, TypeError, ValueError):
                     pass
-                row = db.execute("SELECT tenant,payload FROM entities WHERE kind='access' AND id=?", (token_hash,)).fetchone()
-                access = json.loads(row['payload']) if row else None
-                member = store.get(db, row['tenant'], 'member', access['member_id']) if access else None
-                if (access and not access['used'] and access['expires'] > now() and member['active']
-                        and access['access_version'] == member.get('access_version', 1)):
-                    access['used'] = True
-                    store.save(db, row['tenant'], 'access', access)
-                    bind_member(row['tenant'], member, db=db)
-                    count['count'] = 0
-                    store.save(db, '_local', 'login_attempt', count)
-                    return redirect(url_for('teams_portal.page'))
+                identity = personal_access(db, token_hash)
+                if identity:
+                    tenant, member, access = identity
+                    if usable(access):
+                        if not access.get('reusable'):
+                            access['used'] = True
+                            store.save(db, tenant, 'access', access)
+                        bind_member(tenant, member, db=db)
+                        count['count'] = 0
+                        store.save(db, '_local', 'login_attempt', count)
+                        return redirect(url_for('teams_portal.page'))
+                    if can_renew(member, access):
+                        return redirect(url_for('teams_entry.enter', token=token))
                 count.update(count=count['count']+1 if count['until'] > now() else 1,
                              until=(datetime.now(LOCAL_ZONE)+timedelta(minutes=1)).isoformat())
                 store.save(db, '_local', 'login_attempt', count)
-                error = 'Código inválido, usado o caducado. Solicita un código nuevo al responsable.'
+                error = 'Enlace inválido o caducado. Solicita un nuevo acceso al responsable.'
         return render_template('teams_portal.html', login=True, csrf=session['teams_login_csrf'], error=error)
 
     def read_job(identifier):
@@ -669,7 +727,6 @@ def register_portal(app, owner_blueprint, store, crm_store, owner_job_reader):
             from src.google_calendar import connected_email
             from src.teams import teams_zone
             if connected_email(g.teams_portal_tenant):
-                import os
                 try:
                     app.extensions['teams_calendar'].enqueue(g.teams_portal_tenant,read_job(result['record']['job_id']),
                         os.environ.get('APP_BASE_URL','https://flowingcrm.com').rstrip('/'),

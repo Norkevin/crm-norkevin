@@ -85,24 +85,86 @@ def test_short_entry_does_not_skip_feature_gate_or_expose_unknown_member(invitat
     assert visitor.get('/p/' + code).status_code == 302
 
 
-def test_short_personal_link_auto_post_retains_single_use_and_same_browser_reentry(web):
+def test_personal_link_opens_directly_on_two_devices_until_revoked(web):
     app, owner, storage = web
-    person = member(app.extensions['teams'])
+    store = app.extensions['teams']
+    person = member(store)
     issued = owner.post('/api/teams/access', json={'member_id': person['id']},
                         headers={'X-Teams-CSRF': 'csrf'}).get_json()
     path = urlsplit(issued['login_url']).path
     assert path == '/p/' + issued['code'] and len(issued['code']) == 22
+    devices = [app.test_client(), app.test_client()]
+    for visitor in devices:
+        for _ in range(2):
+            entry = visitor.get(path)
+            assert entry.status_code == 302 and entry.location == '/teams-portal/'
+            assert visitor.get(entry.location).status_code == 200
+            assert visitor.get('/teams-portal/summary').get_json()['member']['id'] == person['id']
+    run(store, 'member_revoke', id=person['id'], version=person['version'])
+    for visitor in devices:
+        assert visitor.get('/teams-portal/summary').status_code == 403
+    fresh = app.test_client()
+    denied = fresh.get(path)
+    assert b'Recibir mi enlace' not in denied.data
+    assert fresh.get('/teams-portal/summary').status_code == 401
+
+
+@pytest.mark.parametrize('used,expires', [(True, '2999-01-01'), (False, '2000-01-01')])
+def test_old_link_offers_one_click_email_only_to_its_active_member(web, monkeypatch, used, expires):
+    import re
+    from src import gmail_delivery
+
+    app, owner, storage = web
+    app.config.update(FLOW_TEAMS_LOCAL=False, FLOW_TEAMS_ENABLED=True)
+    store = app.extensions['teams']
+    person = member(store)
+    code = 'a' * 43
+    path = '/p/' + code
+    with store.transaction() as db:
+        person['email'] = 'worker@flow-qa-84982.com'
+        store.save(db, 'brand-a', 'member', person)
+        store.save(db, 'brand-a', 'access', dict(id=hashlib.sha256(code.encode()).hexdigest(),
+                   member_id=person['id'], access_version=1, used=used, expires=expires))
+    sent = []
+    monkeypatch.setattr(gmail_delivery, 'is_connected', lambda **kw: True)
+    monkeypatch.setattr(gmail_delivery, 'send_gmail', lambda *args, **kw: (sent.append(args) or (True, 'sent')))
     visitor = app.test_client()
-    page = visitor.get(path)
-    assert b'data-auto-login="true"' in page.data
+    for _ in range(2):
+        response = visitor.get(path)
+        assert b'Recibir mi enlace por correo' in response.data and b'name="code"' not in response.data
+    assert not sent and visitor.get('/teams-portal/summary').status_code == 401
+    assert visitor.post(path).status_code == 403
     with visitor.session_transaction() as session:
         csrf = session['teams_login_csrf']
-    assert visitor.post('/teams-portal/login', data={'code': issued['code'], 'csrf': csrf}).status_code == 302
-    assert visitor.get(path).status_code == 302
-    another = app.test_client()
-    assert 'Enlace inválido o caducado' in another.get(path).get_data(as_text=True)
-    with another.session_transaction() as session:
-        assert not session.get('teams_member_id')
+    assert visitor.post('/teams-portal/login', data={'csrf': csrf, 'code': code}).location == path
+    for _ in range(2):
+        assert visitor.post(path, data={'csrf': csrf, 'email': 'someone-else@example.invalid'}).status_code == 200
+    assert len(sent) == 1 and sent[0][0] == person['email']
+    assert visitor.get('/teams-portal/summary').status_code == 401
+    new_path = re.search(r'/p/[\w-]+', sent[0][2]).group()
+    for _ in range(2):
+        assert app.test_client().get(new_path).status_code == 302
+    run(store, 'member_revoke', id=person['id'], version=person['version'])
+    assert visitor.post(path, data={'csrf': csrf}).status_code == 404
+    assert b'Recibir mi enlace' not in visitor.get(path).data
+
+
+def test_legacy_unused_personal_link_still_opens_without_typing(web):
+    app, owner, storage = web
+    store = app.extensions['teams']
+    person = member(store)
+    code = 'b' * 22
+    with store.transaction() as db:
+        store.save(db, 'brand-a', 'access', dict(id=hashlib.sha256(code.encode()).hexdigest(),
+                   member_id=person['id'], access_version=1, used=False, expires='2999-01-01'))
+    visitor = app.test_client()
+    response = visitor.get('/p/' + code)
+    assert b'data-auto-login="true"' in response.data and b'type="text"' not in response.data
+    with visitor.session_transaction() as session:
+        csrf = session['teams_login_csrf']
+    assert visitor.post('/teams-portal/login', data={'csrf': csrf, 'code': code}).status_code == 302
+    assert visitor.get('/p/' + code).status_code == 302
+    assert app.test_client().get('/p/' + code).status_code == 200
 
 
 def test_portal_login_uses_own_csrf_even_when_browser_has_owner_session(invitation):
