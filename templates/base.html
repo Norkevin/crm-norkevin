@@ -65,7 +65,7 @@
       <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="14" rx="2" stroke-width="1.6"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6" d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg>
       <span>Trabajos</span>
     </a>
-    {% if config.FLOW_TEAMS_LOCAL or config.FLOW_TEAMS_ENABLED %}
+    {% if teams_plan_allowed and (config.FLOW_TEAMS_LOCAL or config.FLOW_TEAMS_ENABLED) %}
     <a href="/teams" class="sidebar-item" data-nav="/teams"><svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6" d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m20 0v-2a4 4 0 0 0-3-3.87M15 3.13a4 4 0 0 1 0 7.75"/><circle cx="9" cy="7" r="4" stroke-width="1.6"/></svg><span>Teams</span></a>
     {% endif %}
     <a href="/calendar" class="sidebar-item" data-nav="/calendar">
@@ -129,7 +129,7 @@
       <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="14" rx="2" stroke-width="1.6"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6" d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg>
       <span class="topnav-label">Trabajos</span>
     </a>
-    {% if config.FLOW_TEAMS_LOCAL or config.FLOW_TEAMS_ENABLED %}
+    {% if teams_plan_allowed and (config.FLOW_TEAMS_LOCAL or config.FLOW_TEAMS_ENABLED) %}
     <a href="/teams" class="topnav-item" data-nav="/teams"><svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6" d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m20 0v-2a4 4 0 0 0-3-3.87M15 3.13a4 4 0 0 1 0 7.75"/><circle cx="9" cy="7" r="4" stroke-width="1.6"/></svg><span class="topnav-label">Teams</span></a>
     {% endif %}
     <a href="/calendar" class="topnav-item" data-nav="/calendar">
@@ -315,10 +315,12 @@
     {# Calendario y Pagos salen de la barra inferior (que quedo en 5 tabs) y
        viven aca. Cotizaciones y Facturas se quitaron por completo: se ven
        dentro de cada Job. #}
+    {% if teams_plan_allowed %}
     <a class="more-sheet-item" href="{{ '/teams' if config.FLOW_TEAMS_ENABLED or config.FLOW_TEAMS_LOCAL else '/equipo' }}" data-nav="{{ '/teams' if config.FLOW_TEAMS_ENABLED or config.FLOW_TEAMS_LOCAL else '/equipo' }}">
       <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6" d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4" stroke-width="1.6"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6" d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>
       <span>{{ 'Teams' if config.FLOW_TEAMS_ENABLED or config.FLOW_TEAMS_LOCAL else 'Equipo' }}</span>
     </a>
+    {% endif %}
     <a class="more-sheet-item" href="/calendar" data-nav="/calendar">
       <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2" stroke-width="1.6"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6" d="M16 2v4M8 2v4M3 10h18"/></svg>
       <span>Calendario</span>

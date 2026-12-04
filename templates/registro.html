@@ -2,45 +2,38 @@
 
 {% block title %}Crea tu cuenta{% endblock %}
 {% block intro_title %}Empieza con tu propio Flow{% endblock %}
-{% block intro_text %}Organiza clientes, propuestas, contratos, trabajos y pagos de tu estudio de fotografía y video en un solo lugar.{% endblock %}
+{% block intro_text %}Organiza clientes, bodas, sesiones y pagos de tu negocio de fotografía y video en un solo lugar.{% endblock %}
 
 {% block content %}
-  <p class="login-welcome-sub">Prueba Flow 30 días gratis, sin tarjeta.</p>
+  <p class="login-welcome-sub">Empieza con 30 días gratis sin tarjeta, o activa tu plan al entrar.</p>
   {% if error %}<p class="login-error" role="alert">{{ error }}</p>{% endif %}
   <form class="flow-account-form" method="post" action="/registro">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <div class="flow-account-field">
-      <label for="company_name">Nombre de tu estudio</label>
-      <input id="company_name" name="company_name" type="text" maxlength="80" required autocomplete="organization" placeholder="Ejemplo Foto Studio">
+      <label for="company_name">Nombre de tu negocio</label>
+      <input id="company_name" name="company_name" type="text" maxlength="80" required autocomplete="organization" placeholder="Ejemplo: Luz Fotografía">
     </div>
     <fieldset class="flow-account-options">
-      <legend>Plan después de la prueba gratuita</legend>
-      <label class="flow-account-option">
-        <input type="radio" name="plan" value="starter" checked>
-        <span>
-          <span class="flow-account-option-heading">
-            <strong>Flow</strong>
-            <span class="flow-account-price">US$15 al mes</span>
+      <legend>Elige tu plan</legend>
+      {% for key, plan in plans.items() %}
+        <label class="flow-account-option">
+          <input type="radio" name="plan" value="{{ key }}" {{ 'checked' if key == 'starter' }}>
+          <span>
+            <span class="flow-account-option-heading">
+              <strong>{{ plan.name }}</strong>
+              <span class="flow-account-price">US${{ plan.price_cents // 100 }} al mes</span>
+            </span>
+            {% include "_flow_plan_benefits.html" %}
+            <span class="flow-account-note">US${{ price_cents(key, 'year') // 100 }} al año · ahorras dos mensualidades</span>
           </span>
-          <span class="flow-account-note">Hasta 20 trabajos activos y una cuenta de acceso.</span>
-        </span>
-      </label>
-      <label class="flow-account-option">
-        <input type="radio" name="plan" value="studio">
-        <span>
-          <span class="flow-account-option-heading">
-            <strong>Flow Studio</strong>
-            <span class="flow-account-price">US$25 al mes</span>
-          </span>
-          <span class="flow-account-note">Trabajos activos ilimitados y una cuenta de acceso.</span>
-        </span>
-      </label>
+        </label>
+      {% endfor %}
     </fieldset>
     <button class="login-btn" type="submit">
       {% include "_google_mark.html" %}
       Crear cuenta con Google
     </button>
   </form>
-  <p class="flow-account-note">Tu plan inicia después de la prueba cuando confirmes el pago.</p>
+  <p class="flow-account-note">Los dos planes incluyen una cuenta de acceso.</p>
   <p class="login-footer">¿Ya tienes una cuenta? <a href="{{ url_for('login_page') }}">Inicia sesión</a></p>
 {% endblock %}

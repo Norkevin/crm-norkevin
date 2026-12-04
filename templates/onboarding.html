@@ -1,8 +1,8 @@
 {% extends "_flow_account.html" %}
 
-{% block title %}Configura tu estudio{% endblock %}
+{% block title %}Configura tu negocio{% endblock %}
 {% block intro_title %}Tu forma de trabajar{% endblock %}
-{% block intro_text %}Adapta Flow a tu estudio. Puedes personalizar tu marca, tus plantillas de correo y las etapas de tus trabajos.{% endblock %}
+{% block intro_text %}Adapta Flow a tu negocio. Puedes personalizar tu marca, tus plantillas de correo y las etapas de tus trabajos.{% endblock %}
 
 {% block content %}
   <p class="login-welcome-sub">Completa los datos que verán tus clientes en propuestas y pagos.</p>
@@ -10,7 +10,7 @@
   <form class="flow-account-form" method="post" action="/onboarding">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <div class="flow-account-field">
-      <label for="company_name">Nombre del estudio</label>
+      <label for="company_name">Nombre de tu negocio</label>
       <input id="company_name" name="company_name" maxlength="80" required autocomplete="organization" value="{{ company.name or tenant.name }}">
     </div>
     <div class="flow-account-field">

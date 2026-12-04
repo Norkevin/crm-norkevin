@@ -39,10 +39,14 @@ class WorkflowEngine:
 
     def get_template(self, template_id: str, tenant_id=None) -> Optional[Workflow]:
         if self.store:
-            from .templates import _saved_override
+            from .templates import LEAD_WORKFLOW, PRODUCTION_WORKFLOW, _saas_tenant_id, _saved_override
             saved = _saved_override(template_id, tenant_id)
             if saved:
                 return saved
+            if _saas_tenant_id(tenant_id):
+                defaults = {'lead_workflow_v1': LEAD_WORKFLOW, 'production_workflow_v1': PRODUCTION_WORKFLOW}
+                factory = defaults.get(template_id)
+                return factory(tenant_id) if factory else None
         return self.templates.get(template_id)
 
     def list_templates(self) -> List[Workflow]:

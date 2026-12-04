@@ -495,12 +495,15 @@ def register_mobile(app, store, open_leads, canonical_jobs, job_is_active, billa
 
     @bp.get('/api/mobile/teams')
     def teams():
+        from src.saas import teams_available
         local = app.config.get('FLOW_TEAMS_LOCAL')
         available = bool((app.config.get('FLOW_TEAMS_ENABLED') or local) and
                          (not local or request.remote_addr in ('127.0.0.1', '::1')))
-        if not available or 'teams_snapshot' not in app.extensions:
+        tenant_id = identity()['tenant_id']
+        if (not available or 'teams_snapshot' not in app.extensions
+                or not teams_available(store.get('tenants', tenant_id))):
             return jsonify(enabled=False, jobs=[], members=[])
-        report = app.extensions['teams_snapshot'](tenant=identity()['tenant_id'])
+        report = app.extensions['teams_snapshot'](tenant=tenant_id)
         jobs = []
         for job in report['jobs']:
             if job['teams_state'] != 'included':

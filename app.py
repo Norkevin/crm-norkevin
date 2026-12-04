@@ -2304,7 +2304,7 @@ def _teams_response_notifications(tenant_id):
         (mobile_owner and mobile_owner['tenant_id'] == tenant_id
          and mobile_owner['recipient'] == (owner.get('login_email') or '').strip().lower())
         or (session.get('logged_in') and session.get('user_email') == owner.get('login_email'))))
-    if not database or not owner_access:
+    if not database or not owner_access or not saas.teams_available(owner):
         return []
     from src.linked_coverages import linked_coverages
     jobs = [j for j in store.list('jobs') if _same_tenant_or_legacy(j, tenant_id)]
@@ -2426,6 +2426,7 @@ def inject_tenant():
 
     return {
         'current_tenant': current,
+        'teams_plan_allowed': saas.teams_available(current, account=getattr(g, 'flow_account', None)),
         # Nunca se expone la lista completa de tenants a una sesion -- solo
         # el propio. Nada la usa hoy (el selector es un <span> decorativo),
         # pero mejor no dejar en el contexto de Jinja los nombres de las
@@ -3467,6 +3468,11 @@ def _require_login():
         # enviando al login otra vez en lugar de responder 500.
         if tenant and user_email and (not tenant_login_email or tenant_login_email == user_email):
             account = saas.account_for_tenant(tenant_id) if tenant.get('saas_managed') else None
+            g.flow_account = account
+            if account and account['defaults_seeded'] < saas.DEFAULTS_VERSION:
+                saas.ensure_account_defaults(tenant_id, tenant.get('name'), user_email,
+                                             new_account=not account['defaults_seeded'])
+                saas.mark_defaults_seeded(tenant_id)
             plan_page = request.path.startswith('/cuenta/plan')
             setup_page = request.path == '/onboarding'
             if account and not (plan_page or setup_page) and (
@@ -3475,6 +3481,10 @@ def _require_login():
                 if request.path.startswith('/api/'):
                     return jsonify({'ok': False, 'error': 'Tu prueba terminó. Elige un plan para continuar.'}), 402
                 return redirect(url_for('account_plan_page'))
+            if request.endpoint in ('equipo_list', 'pagos_equipo_list', 'api_job_team') and not saas.teams_available(tenant, account=account):
+                if request.path.startswith('/api/'):
+                    return jsonify(ok=False, error='Teams está incluido en Flow Studio.'), 403
+                return redirect(url_for('account_plan_page', error='teams_plan'))
             return None
 
         # Mismo bootstrap de un solo uso que auth_google_login_callback: si
@@ -3662,8 +3672,9 @@ def auth_google_login_callback():
     session['tenant_id'] = tenant['id']
     session.permanent = True
     account = saas.account_for_tenant(tenant['id'])
-    if account and not account.get('defaults_seeded'):
-        saas.ensure_account_defaults(tenant['id'], tenant.get('name'), email)
+    if account and account['defaults_seeded'] < saas.DEFAULTS_VERSION:
+        saas.ensure_account_defaults(tenant['id'], tenant.get('name'), email,
+                                     new_account=not account['defaults_seeded'])
         saas.mark_defaults_seeded(tenant['id'])
     needs_onboarding = bool(tenant.get('saas_managed') and not tenant.get('onboarding_complete'))
     next_path = '/onboarding' if new_account or needs_onboarding else session.pop('login_next', '/dashboard')
@@ -3698,19 +3709,20 @@ def signup_page():
         abort(404)
     if session.get('logged_in'):
         return redirect(url_for('dashboard'))
+    context = dict(plans=saas.PLANS, price_cents=saas.plan_price_cents)
     if request.method == 'POST':
         _check_flow_csrf()
         company_name = (request.form.get('company_name') or '').strip()[:80]
         if not company_name:
             return render_template('registro.html', csrf_token=_new_flow_csrf(),
-                                   error='Escribe el nombre de tu estudio.'), 400
+                                   error='Escribe el nombre de tu negocio.', **context), 400
         plan = request.form.get('plan', 'starter')
         if plan not in saas.PLANS:
             return render_template('registro.html', csrf_token=_new_flow_csrf(),
-                                   error='Elige uno de los planes disponibles.'), 400
+                                   error='Elige uno de los planes disponibles.', **context), 400
         session['flow_signup'] = {'company_name': company_name, 'plan': plan}
         return redirect(url_for('auth_google_login_start', next='/onboarding'))
-    return render_template('registro.html', csrf_token=_new_flow_csrf(), error=None)
+    return render_template('registro.html', csrf_token=_new_flow_csrf(), error=None, **context)
 
 
 @app.route('/onboarding', methods=['GET', 'POST'])
@@ -3726,7 +3738,7 @@ def onboarding_page():
         name = (request.form.get('company_name') or '').strip()[:80]
         if not name:
             return render_template('onboarding.html', tenant=tenant, company=company,
-                                   csrf_token=_new_flow_csrf(), error='Escribe el nombre de tu estudio.'), 400
+                                   csrf_token=_new_flow_csrf(), error='Escribe el nombre de tu negocio.'), 400
         company.update({
             'name': name,
             'email': (request.form.get('email') or '').strip()[:254],
@@ -3747,14 +3759,18 @@ def account_plan_page():
     account = saas.account_for_tenant(get_current_tenant_id())
     if not account:
         return redirect(url_for('settings'))
+    return _render_account_plan(account)
+
+
+def _render_account_plan(account, *, error=None, status=200):
     trial_ends_at = datetime.fromisoformat(account['trial_ends_at'])
     remaining_seconds = max(0, (trial_ends_at - datetime.now(timezone.utc)).total_seconds())
     days_left = ceil(remaining_seconds / 86400)
     return render_template(
         'cuenta_plan.html', account=account, plans=saas.PLANS, days_left=days_left,
-        billing_ready=_flow_billing_ready(),
-        csrf_token=_new_flow_csrf(),
-    )
+        billing_ready=_flow_billing_ready(), price_cents=saas.plan_price_cents,
+        csrf_token=_new_flow_csrf(), error=error,
+    ), status
 
 
 def _flow_billing_ready():
@@ -3769,7 +3785,8 @@ def select_flow_plan():
     account = saas.select_trial_plan(get_current_tenant_id(), plan)
     if not account:
         abort(409)
-    return redirect(url_for('account_plan_page'))
+    options = {'activar': 1} if request.form.get('activar') else {}
+    return redirect(url_for('account_plan_page', **options))
 
 
 @app.route('/cuenta/plan/checkout', methods=['POST'])
@@ -3777,29 +3794,67 @@ def flow_billing_checkout():
     _check_flow_csrf()
     tenant_id = get_current_tenant_id()
     account = saas.account_for_tenant(tenant_id)
-    if (not account or account.get('status') != 'trialing'
-            or not saas.trial_expired(account)):
+    if not account or account.get('status') != 'trialing':
         abort(409)
     if not _flow_billing_ready():
         return redirect(url_for('account_plan_page'))
-    plan = account.get('plan')
-    if not saas.reserve_checkout_plan(tenant_id, plan):
-        return redirect(url_for('account_plan_page'))
+    interval = request.form.get('interval', 'month')
+    if interval not in saas.BILLING_INTERVALS:
+        abort(400)
+    plan = account['plan']
+    pending = saas.reserve_checkout_plan(tenant_id, plan, interval)
+    if not pending:
+        return redirect(url_for('account_plan_page', activar=1))
     from src import recurrente
+    checkout_id, attempt = pending['checkout_id'], pending['checkout_attempt']
+    if checkout_id:
+        checkout = recurrente.get_flow_checkout(checkout_id) or {}
+        if recurrente.flow_checkout_closed(checkout):
+            saas.release_checkout(tenant_id, attempt, checkout_id)
+            return redirect(url_for('account_plan_page', activar=1))
+        checkout_url = recurrente.flow_checkout_url(checkout)
+        if checkout.get('status') == 'unpaid' and checkout_url:
+            return redirect(checkout_url, code=303)
+        return _render_account_plan(pending, status=409,
+                                    error='El pago sigue en revisión o está temporalmente inaccesible. Vuelve a intentar en unos segundos.')
     result = recurrente.create_flow_subscription_checkout(
         tenant_id=tenant_id,
         email=session.get('user_email'),
         plan=plan,
+        interval=interval,
+        attempt=attempt,
         success_url=_flow_external_url('account_plan_page', checkout='return'),
         cancel_url=_flow_external_url('account_plan_page', checkout='cancelled'),
     )
     if not result.get('ok'):
-        return render_template('cuenta_plan.html', account=account, plans=saas.PLANS,
-                               days_left=0, billing_ready=True,
-                               csrf_token=_new_flow_csrf(), error=result['error']), 503
-    if not saas.set_pending_checkout(tenant_id, plan, result['checkout_id']):
+        if result.get('rejected'):
+            saas.release_checkout(tenant_id, attempt, None)
+            pending = saas.account_for_tenant(tenant_id)
+        return _render_account_plan(pending, error=result['error'], status=503)
+    if not saas.set_pending_checkout(tenant_id, attempt, result['checkout_id']):
         return redirect(url_for('account_plan_page'))
     return redirect(result['checkout_url'], code=303)
+
+
+@app.route('/cuenta/plan/cambiar-checkout', methods=['POST'])
+def flow_billing_change_checkout():
+    _check_flow_csrf()
+    tenant_id = get_current_tenant_id()
+    account = saas.account_for_tenant(tenant_id)
+    if not account or not account.get('checkout_id') or account['status'] != 'trialing':
+        return redirect(url_for('account_plan_page', activar=1))
+    from src import recurrente
+    checkout_id = account['checkout_id']
+    checkout = recurrente.get_flow_checkout(checkout_id) or {}
+    if checkout.get('status') == 'unpaid' and checkout.get('items'):
+        items = [item['id'] for item in checkout['items']]
+        updated = recurrente.get_flow_checkout(checkout_id, remove_items=items)
+        checkout = updated or recurrente.get_flow_checkout(checkout_id) or {}
+    if not recurrente.flow_checkout_closed(checkout):
+        return _render_account_plan(account, status=409,
+                                    error='Recurrente aún no ha cerrado el pago anterior. Puedes retomarlo o volver a intentar en unos segundos.')
+    saas.release_checkout(tenant_id, account['checkout_attempt'], checkout_id)
+    return redirect(url_for('account_plan_page', activar=1))
 
 
 @app.route('/webhooks/recurrente', methods=['POST'])
@@ -3822,7 +3877,7 @@ def flow_recurrente_webhook():
         checkout_id = checkout.get('id') if isinstance(checkout, dict) else None
         account = saas.account_for_checkout(checkout_id)
         if account:
-            expected_price = saas.PLANS[account['pending_plan']]['price_cents']
+            expected_price = saas.plan_price_cents(account['pending_plan'], account['pending_interval'] or 'month')
             subscription_id = get_flow_checkout_subscription(checkout_id, expected_price)
             if not subscription_id:
                 # Do not mark the event processed until Recurrente can confirm payment.
@@ -4771,6 +4826,18 @@ def clients_list():
     # los dos casos: key ausente Y key presente pero None/vacia.
     clients.sort(key=lambda c: c.get('created') or '', reverse=True)
     return render_template('clients.html', clients=clients)
+
+
+@app.route('/clients/ejemplo')
+def example_client():
+    tenant = store.get('tenants', get_current_tenant_id())
+    if not tenant or not tenant.get('saas_managed'):
+        abort(404)
+    usd = tenant.get('currency') == 'USD'
+    return render_template('client_example.html',
+                           currency='US$' if usd else 'Q',
+                           paid=200 if usd else 1500,
+                           pending=450 if usd else 3500)
 
 
 @app.route('/api/clients/export.csv')
@@ -6503,7 +6570,7 @@ def _facturas_ambiguas(payments_all=None):
     return {k: sorted(v) for k, v in porid.items() if len(v) > 1}
 
 
-def _invoice_document(invoice_id, *, tenant_id=None):
+def _invoice_document(invoice_id, *, tenant_id=None, payment_rows=None):
     """Arma TODO lo que necesita un documento de factura (web o PDF) a
     partir del modelo real: payments agrupados por invoice_id, su quote, su
     job y su cliente.
@@ -6515,7 +6582,7 @@ def _invoice_document(invoice_id, *, tenant_id=None):
 
     Devuelve None si no existe (el llamador decide el 404).
     """
-    payments_all = _visible_billable_payments(tenant_id)
+    payments_all = _visible_billable_payments(tenant_id) if payment_rows is None else payment_rows
     selected = _fila_de_factura(payments_all, invoice_id)
     if not selected:
         return None
@@ -8854,6 +8921,65 @@ def api_jobs_export_csv():
         ])
     return Response(output.getvalue(), mimetype='text/csv', headers={
         'Content-Disposition': 'attachment; filename=jobs-norkevin.csv'
+    })
+
+
+@app.route('/api/jobs/export.zip')
+def api_jobs_export_zip():
+    from flask import Response, stream_with_context
+    from src.job_export import stream_jobs_zip
+
+    tenant_id = get_current_tenant_id()
+    if not tenant_id:
+        abort(403)
+    matches = {
+        'Trabajos': 'jobs', 'Clientes': 'clients', 'Consultas': 'leads',
+        'Cotizaciones': 'quotes', 'Pagos': 'payments', 'Contratos': 'contracts',
+        'Cuestionarios': 'questionnaires', 'Archivos': 'files',
+    }
+    records = {
+        name: filter_by_tenant(store.list(table, include_archived=True), tenant_id)
+        for name, table in matches.items()
+    }
+    records['Trabajos'] = sorted(
+        (job for job in records['Trabajos'] if job.get('id')),
+        key=lambda job: (job.get('boda_date') or '', job.get('nombre') or '', job['id']),
+    )
+    billable = _visible_billable_payments(tenant_id)
+    invoices = {}
+    for payment in billable:
+        if not payment.get('id') or not payment.get('job_id'):
+            continue
+        reference = payment.get('quote_id') or payment.get('invoice_id') or payment['id']
+        invoices.setdefault((payment['job_id'], reference), payment)
+    records['Facturas'] = list(invoices.values())
+
+    def pdf(response):
+        try:
+            if response.status_code != 200 or response.mimetype != 'application/pdf':
+                raise ValueError('No hay un documento PDF para este registro.')
+            response.direct_passthrough = False
+            return response.get_data()
+        finally:
+            response.close()
+
+    jobs = records['Trabajos']
+    canonical = _canonical_jobs(jobs, leads=records['Consultas'])
+    documents = {
+        'Cotizaciones': lambda row: pdf(quote_pdf(row['id'], export_record=row)),
+        'Facturas': lambda row: pdf(invoice_pdf(row['id'], payment_rows=billable)),
+        'Contratos': lambda row: pdf(contract_pdf(row['id'], export_record=row)),
+        'Cuestionarios': lambda row: pdf(questionnaire_pdf(row['id'])),
+    }
+    export = stream_jobs_zip(
+        records=records, linked_clients=_relaciones_por_job(jobs),
+        job_by_lead={job['lead_id']: job['id'] for job in canonical if job.get('lead_id')},
+        documents=documents, uploads_dir=UPLOADS_DIR, logger=logger,
+    )
+    return Response(stream_with_context(export), mimetype='application/zip', headers={
+        'Content-Disposition': f'attachment; filename=flow-trabajos-{date.today().isoformat()}.zip',
+        'Cache-Control': 'private, no-store',
+        'X-Content-Type-Options': 'nosniff',
     })
 
 
@@ -15145,11 +15271,11 @@ import src.quote_services as qsvc
 
 
 @app.route('/quotes/<quote_id>/pdf')
-def quote_pdf(quote_id):
+def quote_pdf(quote_id, *, export_record=None):
     """Descarga el PDF de la cotizacion."""
     from flask import Response
-    quotes = store.list('quotes')
-    quote = next((q for q in quotes if q.get('id') == quote_id), None)
+    quote = export_record if export_record is not None else next(
+        (record for record in store.list('quotes') if record.get('id') == quote_id), None)
     if not quote:
         abort(404)
     if quote.get('revision_pending') and quote.get('status') == 'Borrador' and not (session.get('logged_in') and session.get('tenant_id') == quote.get('tenant_id')):
@@ -15167,11 +15293,11 @@ def quote_pdf(quote_id):
             abort(404)
         lead = {
             'id': quote.get('lead_id') or quote.get('job_id') or quote_id,
-            'nombre': job.get('nombre') if job else _client_name(client=client),
-            'email': client.get('email') if client else '',
-            'telefono': client.get('phone') if client else '',
-            'fecha_tentativa': job.get('boda_date') if job else '',
-            'locacion': job.get('location') if job else '',
+            'nombre': (job or {}).get('nombre') or _client_name(client=client),
+            'email': (client or {}).get('email') or '',
+            'telefono': (client or {}).get('phone') or '',
+            'fecha_tentativa': (job or {}).get('boda_date') or '',
+            'locacion': (job or {}).get('location') or '',
         }
 
     # Cotizaciones nuevas (multi-opcion) no tienen paquete_nombre/incluye en
@@ -15260,10 +15386,10 @@ def contract_view(contract_id):
 
 
 @app.route('/contracts/<contract_id>/pdf')
-def contract_pdf(contract_id):
+def contract_pdf(contract_id, *, export_record=None):
     """Descarga el PDF del contrato."""
     from flask import Response
-    contract = get_contract(contract_id)
+    contract = export_record if export_record is not None else get_contract(contract_id)
     if not contract:
         abort(404)
     job = get_job(contract.get('job_id', ''))
@@ -15296,11 +15422,11 @@ def contract_pdf(contract_id):
 
 
 @app.route('/invoices/<invoice_id>/pdf')
-def invoice_pdf(invoice_id):
+def invoice_pdf(invoice_id, *, payment_rows=None):
     """Descarga el PDF de la factura. Si el job/cotizacion tiene varias cuotas,
     se genera UNA sola factura con el desglose de todos los pagos adentro."""
     from flask import Response
-    payments_all = _visible_billable_payments()
+    payments_all = _visible_billable_payments() if payment_rows is None else payment_rows
     pay = _fila_de_factura(payments_all, invoice_id)
     if not pay:
         abort(404)
@@ -15331,7 +15457,7 @@ def invoice_pdf(invoice_id):
     # Ahora comparten la fuente de datos (_invoice_document) y los tokens
     # (src.pdf_document_system, espejo de _document_tokens.html), asi que no
     # pueden mostrar cifras ni conceptos distintos.
-    doc = _invoice_document(invoice_id, tenant_id=tenant_id)
+    doc = _invoice_document(invoice_id, tenant_id=tenant_id, payment_rows=payment_rows)
     if not doc:
         abort(404)
     theme = _document_theme(tenant_id)

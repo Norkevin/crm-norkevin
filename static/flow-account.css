@@ -185,6 +185,14 @@ label.flow-account-option:hover {
   margin-top: 16px;
 }
 
+.flow-account-payment-link {
+  margin-top: 8px;
+}
+
+.flow-account-plan-actions .flow-account-options {
+  margin-bottom: 14px;
+}
+
 .flow-account-plan-summary {
   margin-top: 24px;
   padding-top: 16px;

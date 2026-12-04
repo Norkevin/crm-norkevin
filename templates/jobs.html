@@ -76,9 +76,9 @@
       <div class="sn-breadcrumbs">Sigue el progreso de cada boda o evento, de principio a fin.</div>
     </div>
     <div class="sn-actions">
-      <a class="sn-btn" href="/api/jobs/export.csv">
+      <a class="sn-btn" href="{{ url_for('api_jobs_export_zip') }}">
         <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v10m0 0 4-4m-4 4-4-4M5 20h14"/></svg>
-        Exportar
+        Exportar ZIP
       </a>
       <button class="sn-btn sn-btn-primary" type="button" onclick="openJobModal()">
         <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 5v14m-7-7h14"/></svg>

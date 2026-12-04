@@ -56,7 +56,7 @@
     <div class="wfe-divider"></div>
 
     <h3 class="wfe-section-label">Conexión con clientes</h3>
-    <p class="sn-muted">{{ 'Nuevos leads' if selected.id == 'lead_workflow_v1' else 'Al aceptar la cotización' if selected.id == 'production_workflow_v1' else 'Plantilla manual' }}. Cada paso usa el email y el plazo configurados aquí.</p>
+    <p class="sn-muted">{{ 'Nuevos leads' if selected.id == 'lead_workflow_v1' else 'Al aceptar la cotización' if selected.id == 'production_workflow_v1' else 'Plantilla manual' }}. {% if current_tenant.saas_managed %}Puedes editar los pasos, sus plazos y los textos de correo.{% else %}Cada paso usa el email y el plazo configurados aquí.{% endif %}</p>
     <p class="sn-muted">Los nuevos workflows preparan correos cada minuto al vencer su plazo. Revisa y aprueba el envío en <a href="/emails">Correos</a>. Los workflows antiguos conservan su ejecución manual.</p>
     <a href="/settings/email-templates" class="sn-btn-link">Administrar plantillas de correo</a>
 

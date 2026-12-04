@@ -52,22 +52,30 @@ def fake_provider(req, **kwargs):
         body = json.loads(req.data)
         key = req.get_header('Idempotency-key')
         assert key and req.get_header('X-secret-key') == 'sk_test_flow_simulado'
+        interval = body['metadata']['flow_interval']
+        monthly = 2500 if body['metadata']['flow_plan'] == 'studio' else 1500
         assert body['items'] == [{
             'name': 'Flow Studio' if body['metadata']['flow_plan'] == 'studio' else 'Flow',
-            'amount_in_cents': 2500 if body['metadata']['flow_plan'] == 'studio' else 1500,
+            'amount_in_cents': monthly * (10 if interval == 'year' else 1),
             'currency': 'USD', 'charge_type': 'recurring',
-            'billing_interval': 'month', 'billing_interval_count': 1,
+            'billing_interval': interval, 'billing_interval_count': 1,
         }]
         assert '/cuenta/plan?checkout=return' in body['success_url']
         checkout_id = 'ch_' + key[:16]
-        checkouts[checkout_id] = body['items'][0]['amount_in_cents']
+        checkouts.setdefault(checkout_id, {'amount': body['items'][0]['amount_in_cents'], 'expired': False})
         payload = {'id': checkout_id, 'checkout_url': 'https://app.recurrente.com/checkout-session/' + checkout_id}
-    elif req.full_url.startswith(recurrente.API_URL + '/') and req.get_method() == 'GET':
+    elif req.full_url.startswith(recurrente.API_URL + '/') and req.get_method() in ('GET', 'PATCH'):
         checkout_id = req.full_url.rsplit('/', 1)[1]
-        price = checkouts[checkout_id]
+        record = checkouts[checkout_id]
+        if req.get_method() == 'PATCH':
+            assert json.loads(req.data)['items'] == [{'id': 'it_fixture', 'deleted': True}]
+            record['expired'] = True
         lookup_attempts[checkout_id] = lookup_attempts.get(checkout_id, 0) + 1
-        payload = {'id': checkout_id, 'status': 'unpaid' if lookup_attempts[checkout_id] == 1 else 'paid',
-                   'currency': 'USD', 'total_in_cents': price,
+        waiting = record['expired'] or record['amount'] == 15000 or lookup_attempts[checkout_id] == 1
+        payload = {'id': checkout_id, 'status': 'unpaid' if waiting else 'paid',
+                   'currency': 'USD', 'total_in_cents': 0 if record['expired'] else record['amount'],
+                   'items': [] if record['expired'] else [{'id': 'it_fixture'}],
+                   'checkout_url': 'https://app.recurrente.com/checkout-session/' + checkout_id,
                    'payment': {'paymentable': {'type': 'Subscription', 'id': 'su_' + checkout_id}}}
     else:
         raise AssertionError('Unexpected outbound HTTP call during Flow QA')
@@ -151,7 +159,27 @@ def check_journey(origin, data):
     assert headers['Location'] == '/cuenta/plan'
     _, page = client.send('/cuenta/plan')
     assert '30 días' in page and 'US$15.00' in page and 'US$25.00' in page
-    client.send('/cuenta/plan/checkout', status=409, form={'csrf_token': csrf(page)})
+    assert 'Activar un plan ahora' in page and 'Ir a mi espacio de trabajo' in page
+    _, page = client.send('/cuenta/plan?activar=1')
+    assert 'US$150 al año' in page and 'Ahorras US$30 al año' in page
+    client.send('/cuenta/plan/checkout', status=400, form={'csrf_token': csrf(page), 'interval': 'day'})
+    _, page = client.send('/cuenta/plan?activar=1')
+    headers, _ = client.send('/cuenta/plan/checkout', status=303,
+                             form={'csrf_token': csrf(page), 'interval': 'year'})
+    first_checkout = headers['Location']
+    _, page = client.send('/cuenta/plan')
+    headers, _ = client.send('/cuenta/plan/checkout', status=303,
+                             form={'csrf_token': csrf(page), 'interval': 'year'})
+    assert headers['Location'] == first_checkout
+    _, page = client.send('/cuenta/plan')
+    client.send('/cuenta/plan/cambiar-checkout', status=302, form={'csrf_token': csrf(page)})
+    assert '/cuenta/plan?error=teams_plan' in client.send('/teams', status=302)[0]['Location']
+    client.send('/api/teams/summary', status=403)
+    homepage = client.send('/dashboard')[1]
+    assert 'Ver cliente de ejemplo' in homepage and 'href="/teams"' not in homepage
+    sample = client.send('/clients/ejemplo')[1]
+    assert all(v in sample for v in ('Andrea Ejemplo', 'andrea@example.com', 'Pagado', 'Pendiente'))
+    assert 'Andrea Ejemplo' not in client.send('/api/clients/export.csv')[1]
     _, page = client.send('/settings/email-templates')
     assert 'Ejemplo · seguimiento' in page and PRIVATE_CANARY not in page
     assert 'Formulario Norkevin' not in page
@@ -172,7 +200,11 @@ def check_journey(origin, data):
     assert edited['ok']
     assert 'Seguimiento Lumen' in client.send('/settings/email-templates')[1]
     assert 'Tu plan de Flow' in client.send('/settings')[1]
-    client.send('/workflow-editor')
+    editor = client.send('/workflow-editor')[1]
+    assert '¿Pudiste revisar nuestra propuesta?' not in editor  # owner edited this template
+    assert 'Tu evento' in editor and 'Gracias por escribirnos' in editor
+    assert '¿Dejamos en pausa la propuesta?' in editor and 'Levanta muertos' not in editor
+    assert 'Sin plantilla vinculada' not in editor and PRIVATE_CANARY not in editor
     duplicate = Session(origin)
     duplicate.finish_signup('owner', duplicate.start_signup())
     assert 'Seguimiento Lumen' in duplicate.send('/settings/email-templates')[1]
@@ -207,18 +239,22 @@ def check_journey(origin, data):
     studio = Session(origin)
     studio.finish_signup('studio', studio.start_signup())
     assert 'Seguimiento Lumen' not in studio.send('/settings/email-templates')[1]
-    expire_trial(data, 'studio')
-    page = studio.send('/cuenta/plan')[1]
+    page = studio.send('/cuenta/plan?activar=1')[1]
     studio.send('/cuenta/plan/seleccionar', status=302,
                 form={'csrf_token': csrf(page), 'plan': 'studio'})
-    page = studio.send('/cuenta/plan')[1]
-    headers, _ = studio.send('/cuenta/plan/checkout', status=303, form={'csrf_token': csrf(page)})
+    page = studio.send('/cuenta/plan?activar=1')[1]
+    assert 'Ahorras US$50 al año' in page
+    headers, _ = studio.send('/cuenta/plan/checkout', status=303,
+                             form={'csrf_token': csrf(page), 'interval': 'year'})
     studio_checkout = headers['Location'].rsplit('/', 1)[1]
-    studio_payment = {'eventType': 'intent.succeeded', 'data': dict(payment, amount_in_cents=2500,
+    studio_payment = {'eventType': 'intent.succeeded', 'data': dict(payment, amount_in_cents=25000,
                                                                    checkout={'id': studio_checkout})}
     webhook(studio, studio_payment, 'msg_studio', status=503)
     webhook(studio, studio_payment, 'msg_studio')
-    assert 'Tu suscripción está activa en el plan Flow Studio' in studio.send('/cuenta/plan')[1]
+    studio_plan = studio.send('/cuenta/plan')[1]
+    assert 'Tu suscripción está activa en el plan Flow Studio' in studio_plan and 'US$250 al año' in studio_plan
+    studio.send('/teams')
+    studio.send('/api/teams/summary')
     check_jobs(studio, expected_limit=None)
     print('Planes OK: Flow bloqueó el trabajo activo 21 y aceptó otro al archivar uno. Flow Studio aceptó 21.', flush=True)
 
@@ -297,7 +333,7 @@ def check_burst(origin, data, count=100):
     assert len(tenants) == len({row[0] for row in tenants}) == len({row[1] for row in tenants}) == count
     template_counts = Counter(template.get('tenant_id') for template in json.loads((data / 'email_templates.json').read_text()))
     for tenant_id, _, state, seeded in tenants:
-        assert state == 'trialing' and seeded == 1 and template_counts[tenant_id] == 8
+        assert state == 'trialing' and seeded == 2 and template_counts[tenant_id] == 8
         settings_path = data / f'settings_{tenant_id}.json'
         assert json.loads(settings_path.read_text())['company']['name'] == 'Estudio Lumen QA'
     print(f'Carga OK: {count}/{count} cuentas, {count * 8} plantillas, 0 errores. '
@@ -337,7 +373,8 @@ def main():
                            FLOW_RECURRENTE_WEBHOOK_SECRET='whsec_' + base64.b64encode(WEBHOOK_KEY).decode(),
                            FLOW_STAGING='1', FLOW_SIGNUP_ENABLED='1', FLOW_SIGNUP_ALLOWED_EMAILS=','.join(emails),
                            ENABLE_REMINDER_SCHEDULER='0', ENABLE_WORKFLOW_QUEUE='0', OUTBOUND_EMAIL_ENABLED='0',
-                           DISABLE_OUTBOUND_EMAIL='1', FLOW_MOBILE_ENABLED='1', FLOW_MOBILE_PUSH_ENABLED='0')
+                           DISABLE_OUTBOUND_EMAIL='1', FLOW_MOBILE_ENABLED='1', FLOW_MOBILE_PUSH_ENABLED='0',
+                           FLOW_TEAMS_ENABLED='1')
         with (data / 'gunicorn.log').open('w+') as log:
             server = subprocess.Popen([
                 sys.executable, '-m', 'gunicorn', '--config', str(data / 'gunicorn_qa.py'),

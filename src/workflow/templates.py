@@ -9,16 +9,17 @@ ARQUITECTURA NUEVA (estilo Studio Ninja):
 from .models import Workflow, Step, DueDate, ActionType, TriggerType
 
 
+def _saas_tenant_id(tenant_id=None):
+    from ..storage import store
+
+    tenant_id = tenant_id or store.current_tenant_id()
+    tenant = store.get('tenants', tenant_id) if tenant_id else None
+    return tenant_id if tenant and tenant.get('saas_managed') else None
+
+
 def _tenant_template_id(tenant_id, template_id):
-    try:
-        from ..storage import store
-        tenant_id = tenant_id or store.current_tenant_id()
-        tenant = store.get('tenants', tenant_id) if tenant_id else None
-        if tenant and tenant.get('saas_managed'):
-            return f'{tenant_id}-{template_id}'
-    except Exception:
-        pass
-    return template_id
+    tenant_id = _saas_tenant_id(tenant_id)
+    return f'{tenant_id}-{template_id}' if tenant_id else template_id
 
 
 def _saved_override(workflow_id, tenant_id=None):
@@ -33,7 +34,8 @@ def _saved_override(workflow_id, tenant_id=None):
         tenant_id = tenant_id or store.current_tenant_id()
         saved = (store.get_tenant_dict('workflow_templates', tenant_id).get(workflow_id)
                  if tenant_id else None)
-        saved = saved or store.get_dict('workflow_templates').get(workflow_id)
+        if not saved and not _saas_tenant_id(tenant_id):
+            saved = store.get_dict('workflow_templates').get(workflow_id)
         if saved:
             return Workflow.from_dict(saved)
     except Exception:
@@ -46,7 +48,7 @@ def LEAD_WORKFLOW(tenant_id=None) -> Workflow:
     override = _saved_override('lead_workflow_v1', tenant_id)
     if override:
         return override
-    return Workflow(
+    workflow = Workflow(
         id='lead_workflow_v1',
         name='Seguimiento de lead',
         description='Secuencia automatica de emails de seguimiento',
@@ -88,13 +90,26 @@ def LEAD_WORKFLOW(tenant_id=None) -> Workflow:
         ],
     )
 
+    tenant_id = _saas_tenant_id(tenant_id)
+    if tenant_id:
+        workflow.name = 'De consulta a reserva'
+        workflow.description = 'Responde, da seguimiento y cierra la conversación.'
+        first, followup, _, final = workflow.steps
+        first.name, first.description = 'Responder a la consulta', 'Da la bienvenida y acuerda el siguiente paso.'
+        followup.name, followup.description = 'Dar seguimiento', 'Pregunta si pudo revisar la propuesta y ofrece ayuda.'
+        final.name, final.description = 'Seguimiento final', 'Cierra el seguimiento y deja abierta la conversación.'
+        final.email_template_id = f'{tenant_id}-tpl-seguimiento-final'
+        final.due_date = DueDate(mode='after_creation', amount=14, unit='days', relative_to='lead_created')
+        workflow.steps = [first, followup, final]
+    return workflow
+
 
 def PRODUCTION_WORKFLOW(tenant_id=None) -> Workflow:
     """Workflow que se aplica cuando se ACEPTA el quote (lead -> job)."""
     override = _saved_override('production_workflow_v1', tenant_id)
     if override:
         return override
-    return Workflow(
+    workflow = Workflow(
         id='production_workflow_v1',
         name='Produccion',
         description='Workflow completo desde aceptar el quote hasta despues de la boda',
@@ -159,6 +174,22 @@ def PRODUCTION_WORKFLOW(tenant_id=None) -> Workflow:
             ),
         ],
     )
+
+    if _saas_tenant_id(tenant_id):
+        workflow.name = 'De reserva a entrega'
+        workflow.description = 'Confirma el trabajo, reúne los detalles y entrega la galería.'
+        names = {
+            'job_accepted': ('Crear el trabajo', 'Comienza el trabajo desde la propuesta aceptada.'),
+            'reserva_confirmada': ('Confirmar la reserva', 'Confirma la fecha y explica qué sigue.'),
+            'firma_contrato': ('Enviar contrato', 'Comparte el contrato para que el cliente lo revise y firme.'),
+            'cuestionario_cliente': ('Pedir detalles del evento', 'Envía el cuestionario de preparación.'),
+            'envio_galeria': ('Entregar la galería', 'Comparte el enlace cuando la galería esté lista.'),
+            'job_complete': ('Completar el trabajo', 'Marca el trabajo como listo después de la entrega.'),
+        }
+        workflow.steps = [step for step in workflow.steps if step.id in names]
+        for step in workflow.steps:
+            step.name, step.description = names[step.id]
+    return workflow
 
 
 def BODAS_NORKEVIN_TEMPLATE() -> dict:

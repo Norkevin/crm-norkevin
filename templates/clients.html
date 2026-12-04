@@ -13,6 +13,7 @@
       <div class="sn-breadcrumbs">Personas, datos de contacto e historias compartidas.</div>
     </div>
     <div class="sn-actions">
+      {% if current_tenant.saas_managed %}<a class="sn-btn" href="{{ url_for('example_client') }}">Ver cliente de ejemplo</a>{% endif %}
       <button class="sn-btn" type="button" onclick="importClients()">
         <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 16V4m0 0 4 4m-4-4-4 4M4 20h16"/></svg>
         Importar

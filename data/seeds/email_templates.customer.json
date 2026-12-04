@@ -19,7 +19,7 @@
     "id": "tpl-reserva",
     "name": "Ejemplo · reserva confirmada",
     "asunto": "¡Tu fecha está reservada!",
-    "cuerpo": "Hola {{nombre}},\n\nGracias por elegirnos. Tu evento del {{fecha_boda}} ya está reservado.\n\nTe compartiremos los próximos pasos para completar los detalles del servicio.\n\nSaludos,\n{{nombre_estudio}}",
+    "cuerpo": "Hola {{nombre}},\n\n¡Qué alegría acompañarte! Tu fecha ya está reservada. En los próximos días te compartiremos el contrato y un cuestionario para recoger los detalles que harán especial tu evento.\n\nSi cambia algún dato, puedes responder a este correo.\n\nGracias,\n{{nombre_estudio}}",
     "adjuntos": [],
     "activo": true
   },
@@ -27,7 +27,7 @@
     "id": "tpl-contrato",
     "name": "Ejemplo · contrato",
     "asunto": "Contrato para tu evento",
-    "cuerpo": "Hola {{nombre}},\n\nTe enviaremos el contrato de servicios para que puedas revisarlo y firmarlo. Escríbenos si quieres conversar sobre algún detalle.\n\nSaludos,\n{{nombre_estudio}}",
+    "cuerpo": "Hola {{nombre}},\n\nYa puedes revisar y firmar el contrato de tu evento en este enlace:\n\n[LINK AL CONTRATO]\n\nSi tienes preguntas sobre algún punto, escríbenos antes de firmar.\n\nGracias,\n{{nombre_estudio}}",
     "adjuntos": [],
     "activo": true
   },
@@ -35,7 +35,7 @@
     "id": "tpl-cuestionario",
     "name": "Ejemplo · cuestionario",
     "asunto": "Cuéntanos más sobre tu evento",
-    "cuerpo": "Hola {{nombre}},\n\nQueremos conocer tus preferencias y los momentos que son importantes para ti. Te enviaremos un cuestionario para preparar tu evento.\n\nGracias,\n{{nombre_estudio}}",
+    "cuerpo": "Hola {{nombre}},\n\nNos gustaría conocer el horario, las personas y los momentos que quieres que recordemos al preparar tu evento. Puedes dejar esos detalles en el cuestionario:\n\n[LINK AL CUESTIONARIO]\n\nGracias por ayudarnos a preparar el día,\n{{nombre_estudio}}",
     "adjuntos": [],
     "activo": true
   },
@@ -43,15 +43,15 @@
     "id": "tpl-galeria",
     "name": "Ejemplo · entrega de galería",
     "asunto": "Tu galería está lista",
-    "cuerpo": "Hola {{nombre}},\n\nTu galería ya está lista. Te compartiremos el enlace para que puedas ver y descargar las imágenes de tu evento.\n\nEsperamos que las disfrutes.\n\nSaludos,\n{{nombre_estudio}}",
+    "cuerpo": "Hola {{nombre}},\n\n¡Tu galería está lista! Dale un momento a verla con calma y volver a esos detalles que pasaron volando.\n\nPuedes ver y descargar tus fotos aquí:\n\n%gallery_link%\n\nGracias por dejarnos contar un pedacito de esta historia. Si necesitas ayuda con la descarga, responde a este correo.\n\nUn saludo,\n{{nombre_estudio}}",
     "adjuntos": [],
     "activo": true
   },
   {
-    "id": "tpl-levanta-muertos",
-    "name": "Ejemplo · segundo seguimiento",
-    "asunto": "¿Sigues buscando servicio para tu evento?",
-    "cuerpo": "Hola {{nombre}},\n\nQuería retomar nuestra conversación. Si todavía estás buscando servicio para tu evento, podemos resolver tus dudas y revisar las opciones contigo.\n\nSaludos,\n{{nombre_estudio}}",
+    "id": "tpl-seguimiento-final",
+    "name": "Ejemplo · seguimiento final",
+    "asunto": "¿Dejamos en pausa la propuesta?",
+    "cuerpo": "Hola {{nombre}},\n\nCierro por ahora el seguimiento de tu propuesta. Si todavía estás organizando tu evento y quieres retomarla, puedes responder a este correo y revisamos la disponibilidad.\n\nGracias por tomarnos en cuenta,\n{{nombre_estudio}}",
     "adjuntos": [],
     "activo": true
   },

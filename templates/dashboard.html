@@ -678,8 +678,10 @@
 
 <section class="dashboard-shell">
 <header class="flow-overview-head" data-mobile-order="1">
-  <div><h1>Tu estudio, al día.</h1><p>{{ current_tenant.name }} · Hola, {{ session.user_name or 'Kevin' }}.</p></div>
-  <div class="sn-actions"><a class="sn-btn" href="/calendar">Ver agenda</a><a class="sn-btn sn-btn-primary" href="/leads?new=1">Nuevo lead</a></div>
+  <div><h1>{{ 'Tu negocio, al día.' if current_tenant.saas_managed else 'Tu estudio, al día.' }}</h1><p>{{ current_tenant.name }} · Hola, {{ session.user_name or 'Kevin' }}.</p></div>
+  <div class="sn-actions">
+    {% if current_tenant.saas_managed %}<a class="sn-btn" href="{{ url_for('example_client') }}">Ver cliente de ejemplo</a>{% endif %}
+    <a class="sn-btn" href="/calendar">Ver agenda</a><a class="sn-btn sn-btn-primary" href="/leads?new=1">Nuevo lead</a></div>
 </header>
 
 <div class="dashboard-grid">

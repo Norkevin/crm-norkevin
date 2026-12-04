@@ -22,8 +22,9 @@ import hmac
 import json
 import os
 import time
+from datetime import datetime, timedelta, timezone
 from urllib import request as urlrequest
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from urllib.error import HTTPError, URLError
 
 from .storage import store
@@ -185,33 +186,37 @@ def flow_billing_ready():
                 and os.environ.get('FLOW_RECURRENTE_WEBHOOK_SECRET', '').strip().startswith('whsec_'))
 
 
-def create_flow_subscription_checkout(*, tenant_id, email, plan, success_url, cancel_url):
-    """Create a hosted monthly Flow subscription using the platform account."""
-    from .saas import PLANS
+def create_flow_subscription_checkout(*, tenant_id, email, plan, success_url, cancel_url,
+                                      interval='month', attempt=None):
+    """Create a hosted Flow subscription using the platform account."""
+    from .saas import BILLING_INTERVALS, PLANS, plan_price_cents
 
     secret_key = _flow_billing_key()
     if not secret_key:
         return {'ok': False, 'error': 'La facturación de Flow todavía no está configurada.'}
     details = PLANS.get(plan)
-    if not details or not tenant_id or not email:
+    if not details or not tenant_id or not email or interval not in BILLING_INTERVALS:
         return {'ok': False, 'error': 'Revisa la cuenta y el plan seleccionados.'}
 
     payload = {
         'items': [{
             'name': details['name'],
-            'amount_in_cents': details['price_cents'],
+            'amount_in_cents': plan_price_cents(plan, interval),
             'currency': 'USD',
             'charge_type': 'recurring',
-            'billing_interval': 'month',
+            'billing_interval': interval,
             'billing_interval_count': 1,
         }],
         'metadata': {'flow_tenant_id': tenant_id, 'flow_plan': plan, 'flow_email': email},
         'success_url': success_url,
         'cancel_url': cancel_url,
     }
-    idempotency_key = hashlib.sha256(
-        f'flow-subscription:{tenant_id}:{plan}'.encode()
-    ).hexdigest()
+    # Keeps the older monthly reservation resumable and isolates each new attempt.
+    order = f'flow-subscription:{tenant_id}:{plan}'
+    if attempt:
+        order += f':{interval}:{attempt}'
+        payload['metadata']['flow_interval'] = interval
+    idempotency_key = hashlib.sha256(order.encode()).hexdigest()
     req = urlrequest.Request(
         API_URL,
         data=json.dumps(payload).encode('utf-8'),
@@ -226,14 +231,12 @@ def create_flow_subscription_checkout(*, tenant_id, email, plan, success_url, ca
     try:
         with urlrequest.urlopen(req, timeout=15) as response:
             result = json.loads(response.read().decode('utf-8'))
-        checkout_url = result.get('checkout_url') if isinstance(result, dict) else None
-        parsed = urlsplit(checkout_url or '')
-        if (parsed.scheme != 'https' or parsed.hostname != 'app.recurrente.com'
-                or not result.get('id')):
+        if not flow_checkout_url(result) or not result.get('id'):
             return {'ok': False, 'error': 'Recurrente no devolvió un checkout válido.'}
-        return {'ok': True, 'checkout_id': result['id'], 'checkout_url': checkout_url}
+        return {'ok': True, 'checkout_id': result['id'], 'checkout_url': result['checkout_url']}
     except HTTPError as exc:
-        return {'ok': False, 'error': f'Recurrente rechazó el checkout (HTTP {exc.code}).'}
+        return {'ok': False, 'rejected': exc.code in (400, 422),
+                'error': f'Recurrente rechazó el checkout (HTTP {exc.code}).'}
     except (URLError, TimeoutError, ValueError, TypeError, KeyError) as exc:
         return {'ok': False, 'error': 'No se pudo confirmar el checkout. Puedes reintentar.'}
 
@@ -260,31 +263,58 @@ def verify_flow_webhook(raw_body, headers):
     )
 
 
-def get_flow_checkout_subscription(checkout_id, price_cents):
-    """Confirm the initial payment with the platform account before unlocking Flow."""
-    from urllib.parse import quote
+def flow_checkout_url(checkout):
+    url = checkout.get('checkout_url') if isinstance(checkout, dict) else None
+    if isinstance(url, str):
+        location = urlsplit(url)
+        if location.scheme == 'https' and location.hostname == 'app.recurrente.com':
+            return url
+    return None
 
+
+def get_flow_checkout(checkout_id, *, remove_items=None):
     secret_key = _flow_billing_key()
     if not secret_key:
         return None
+    headers = {'X-SECRET-KEY': secret_key, 'Accept': 'application/json'}
+    body = None
+    if remove_items is not None:
+        headers['Content-Type'] = 'application/json'
+        expires_at = (datetime.now(timezone.utc) - timedelta(seconds=5)).isoformat()
+        body = json.dumps({
+            'expires_at': expires_at,
+            'items': [{'id': item, 'deleted': True} for item in remove_items],
+        }).encode('utf-8')
     req = urlrequest.Request(f'{API_URL}/{quote(checkout_id, safe="")}',
-                             headers={'X-SECRET-KEY': secret_key, 'Accept': 'application/json'})
+                             data=body, headers=headers, method='PATCH' if body else 'GET')
     try:
         with urlrequest.urlopen(req, timeout=10) as response:
             checkout = json.load(response)
-        if not isinstance(checkout, dict):
-            return None
-        if (checkout.get('id') != checkout_id or checkout.get('status') != 'paid'
-                or checkout.get('total_in_cents') != price_cents or checkout.get('currency') != 'USD'):
-            return None
-        payment = checkout.get('payment') or {}
-        paymentable = payment.get('paymentable') or {}
-        subscription_id = paymentable.get('id')
-        if (paymentable.get('type') == 'Subscription'
-                and isinstance(subscription_id, str) and subscription_id.startswith('su_')):
-            return subscription_id
-    except (URLError, TimeoutError, ValueError, AttributeError):
+        if isinstance(checkout, dict) and checkout.get('id') == checkout_id:
+            return checkout
+    except (URLError, TimeoutError, ValueError):
+        pass
+    return None
+
+
+def flow_checkout_closed(checkout):
+    return (checkout.get('status') == 'expired'
+            or (checkout.get('status') == 'unpaid' and checkout.get('items') == []
+                and checkout.get('total_in_cents') == 0))
+
+
+def get_flow_checkout_subscription(checkout_id, price_cents):
+    """Confirm the initial payment with the platform account before unlocking Flow."""
+    checkout = get_flow_checkout(checkout_id) or {}
+    if (checkout.get('status') != 'paid' or checkout.get('total_in_cents') != price_cents
+            or checkout.get('currency') != 'USD'):
         return None
+    payment = checkout.get('payment') or {}
+    paymentable = payment.get('paymentable') if isinstance(payment, dict) else None
+    if isinstance(paymentable, dict) and paymentable.get('type') == 'Subscription':
+        subscription_id = paymentable.get('id')
+        if isinstance(subscription_id, str) and subscription_id.startswith('su_'):
+            return subscription_id
     return None
 
 

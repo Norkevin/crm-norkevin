@@ -10,9 +10,18 @@ from datetime import datetime, timedelta, timezone
 from .storage import store
 
 PLANS = {
-    'starter': {'name': 'Flow', 'price_cents': 1500, 'active_job_limit': 20},
-    'studio': {'name': 'Flow Studio', 'price_cents': 2500, 'active_job_limit': None},
+    'starter': {'name': 'Flow', 'price_cents': 1500, 'active_job_limit': 20, 'teams': False},
+    'studio': {'name': 'Flow Studio', 'price_cents': 2500, 'active_job_limit': None, 'teams': True},
 }
+BILLING_INTERVALS = ('month', 'year')
+ANNUAL_CHARGED_MONTHS = 10
+DEFAULTS_VERSION = 2
+
+
+def plan_price_cents(plan, interval):
+    if interval not in BILLING_INTERVALS:
+        raise ValueError('Intervalo de suscripción inválido.')
+    return PLANS[plan]['price_cents'] * (ANNUAL_CHARGED_MONTHS if interval == 'year' else 1)
 
 
 def is_staging():
@@ -46,7 +55,10 @@ def _connect():
             plan TEXT NOT NULL,
             status TEXT NOT NULL,
             trial_ends_at TEXT NOT NULL,
+            billing_interval TEXT NOT NULL DEFAULT 'month',
             pending_plan TEXT,
+            pending_interval TEXT,
+            checkout_attempt TEXT,
             checkout_id TEXT,
             subscription_id TEXT UNIQUE,
             defaults_seeded INTEGER NOT NULL DEFAULT 0,
@@ -54,6 +66,19 @@ def _connect():
             updated_at TEXT NOT NULL
         )
     ''')
+    billing_columns = {
+        'billing_interval': "TEXT NOT NULL DEFAULT 'month'",
+        'pending_interval': 'TEXT',
+        'checkout_attempt': 'TEXT',
+    }
+    columns = {row['name'] for row in connection.execute('PRAGMA table_info(flow_accounts)')}
+    if billing_columns.keys() - columns:
+        with connection:
+            connection.execute('BEGIN IMMEDIATE')
+            columns = {row['name'] for row in connection.execute('PRAGMA table_info(flow_accounts)')}
+            for name, definition in billing_columns.items():
+                if name not in columns:
+                    connection.execute(f'ALTER TABLE flow_accounts ADD COLUMN {name} {definition}')
     connection.execute('''
         CREATE TABLE IF NOT EXISTS flow_webhook_events (
             event_id TEXT PRIMARY KEY,
@@ -94,6 +119,17 @@ def account_for_tenant(tenant_id):
         return _account(connection.execute(
             'SELECT * FROM flow_accounts WHERE tenant_id = ?', (tenant_id,)
         ).fetchone())
+
+
+def teams_available(tenant, *, account=None):
+    if not tenant or tenant.get('active') is False:
+        return False
+    if not tenant.get('saas_managed'):
+        return True
+    account = account or account_for_tenant(tenant['id'])
+    return bool(account and PLANS.get(account['plan'], {}).get('teams')
+                and account['status'] in ('trialing', 'active', 'past_due')
+                and not trial_expired(account))
 
 
 def account_for_checkout(checkout_id):
@@ -160,15 +196,16 @@ def register_trial(email, company_name, plan='starter'):
     return account_for_email(email), True
 
 
-def ensure_account_defaults(tenant_id, company_name, email):
+def ensure_account_defaults(tenant_id, company_name, email, *, new_account=True):
     from json import load
 
-    settings = store.get_tenant_dict('settings', tenant_id=tenant_id)
-    company = settings.setdefault('company', {})
-    company.setdefault('name', company_name or 'Mi estudio')
-    company.setdefault('email', email)
-    company.setdefault('currency', 'GTQ')
-    store.save_tenant_dict('settings', settings, tenant_id=tenant_id)
+    if new_account:
+        settings = store.get_tenant_dict('settings', tenant_id=tenant_id)
+        company = settings.setdefault('company', {})
+        company.setdefault('name', company_name or 'Mi negocio')
+        company.setdefault('email', email)
+        company.setdefault('currency', 'GTQ')
+        store.save_tenant_dict('settings', settings, tenant_id=tenant_id)
 
     seed_path = os.path.join(os.path.dirname(os.path.dirname(__file__)),
                              'data', 'seeds', 'email_templates.customer.json')
@@ -177,27 +214,45 @@ def ensure_account_defaults(tenant_id, company_name, email):
     for template in templates:
         template['id'] = f'{tenant_id}-{template["id"]}'
         template['tenant_id'] = tenant_id
-    store.upsert_many('email_templates', templates)
+    with store.locked_tables('email_templates'):
+        existing = {item['id'] for item in store.list('email_templates', include_archived=True)}
+        store.upsert_many('email_templates', [template for template in templates if template['id'] not in existing])
 
 
-def reserve_checkout_plan(tenant_id, plan):
+def reserve_checkout_plan(tenant_id, plan, interval):
     with contextlib.closing(_connect()) as connection:
-        result = connection.execute('''
-            UPDATE flow_accounts SET pending_plan = ?, updated_at = ?
+        return _account(connection.execute('''
+            UPDATE flow_accounts
+            SET checkout_attempt = CASE WHEN pending_plan IS NULL THEN ? ELSE checkout_attempt END,
+                pending_plan = ?, pending_interval = ?, updated_at = ?
             WHERE tenant_id = ? AND status = 'trialing' AND plan = ?
-                AND subscription_id IS NULL AND (pending_plan IS NULL OR pending_plan = ?)
-        ''', (plan, _now().isoformat(), tenant_id, plan, plan))
-        return result.rowcount == 1
+                AND subscription_id IS NULL
+                AND (pending_plan IS NULL OR (pending_plan = ? AND COALESCE(pending_interval, 'month') = ?))
+            RETURNING *
+        ''', (uuid.uuid4().hex, plan, interval, _now().isoformat(), tenant_id, plan, plan, interval)).fetchone())
 
 
-def set_pending_checkout(tenant_id, plan, checkout_id):
+def set_pending_checkout(tenant_id, attempt, checkout_id):
     with contextlib.closing(_connect()) as connection:
         result = connection.execute('''
             UPDATE flow_accounts
             SET checkout_id = ?, updated_at = ?
-            WHERE tenant_id = ? AND status = 'trialing' AND pending_plan = ?
+            WHERE tenant_id = ? AND status = 'trialing' AND pending_plan IS NOT NULL
+                AND checkout_attempt IS ?
                 AND (checkout_id IS NULL OR checkout_id = ?)
-        ''', (checkout_id, _now().isoformat(), tenant_id, plan, checkout_id))
+        ''', (checkout_id, _now().isoformat(), tenant_id, attempt, checkout_id))
+        return result.rowcount == 1
+
+
+def release_checkout(tenant_id, attempt, checkout_id):
+    with contextlib.closing(_connect()) as connection:
+        result = connection.execute('''
+            UPDATE flow_accounts
+            SET pending_plan = NULL, pending_interval = NULL, checkout_attempt = NULL,
+                checkout_id = NULL, updated_at = ?
+            WHERE tenant_id = ? AND status = 'trialing' AND pending_plan IS NOT NULL
+                AND checkout_attempt IS ? AND checkout_id IS ? AND subscription_id IS NULL
+        ''', (_now().isoformat(), tenant_id, attempt, checkout_id))
         return result.rowcount == 1
 
 
@@ -218,8 +273,8 @@ def select_trial_plan(tenant_id, plan):
 def mark_defaults_seeded(tenant_id):
     with contextlib.closing(_connect()) as connection:
         connection.execute(
-            'UPDATE flow_accounts SET defaults_seeded = 1 WHERE tenant_id = ?',
-            (tenant_id,),
+            'UPDATE flow_accounts SET defaults_seeded = ? WHERE tenant_id = ?',
+            (DEFAULTS_VERSION, tenant_id),
         )
 
 
@@ -241,8 +296,9 @@ def apply_webhook(event_id, event_type, subscription_id, *, checkout_id=None):
         if event_type == 'intent.succeeded' and checkout_id:
             connection.execute('''
                 UPDATE flow_accounts
-                SET plan = pending_plan, status = 'active', subscription_id = ?, pending_plan = NULL,
-                    checkout_id = NULL, updated_at = ?
+                SET plan = pending_plan, billing_interval = COALESCE(pending_interval, 'month'),
+                    status = 'active', subscription_id = ?, pending_plan = NULL, pending_interval = NULL,
+                    checkout_attempt = NULL, checkout_id = NULL, updated_at = ?
                 WHERE checkout_id = ? AND pending_plan IS NOT NULL AND status = 'trialing'
             ''', (subscription_id, now, checkout_id))
         elif event_type in ('subscription.past_due', 'subscription.pause',

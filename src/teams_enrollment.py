@@ -84,7 +84,8 @@ def register_enrollment(app, owner, store, crm_store):
                     tenant, link_id = identity['tenant'], identity['id']
                 link = store.get(db, tenant, 'enrollment_link', link_id)
             brand = crm_store.get('tenants', tenant)
-            if not link['active'] or not brand or brand.get('active') is False:
+            from src.saas import teams_available
+            if not link['active'] or not teams_available(brand):
                 abort(404)
         except (BadData, KeyError, TypeError, ValueError, TeamsError):
             abort(404)

@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% block title %}Cliente de ejemplo · Flow CRM{% endblock %}
+{% block header %}Cliente de ejemplo{% endblock %}
+{% block topbar_title %}Clientes{% endblock %}
+{% block head_styles %}
+<style>
+  .flow-example .sn-card + .sn-card { margin-top: 14px; }
+  .flow-example-payments { margin: 12px 0 0; padding: 0; list-style: none; }
+  .flow-example-payment {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px 12px;
+    border-top: 1px solid var(--flow-line);
+    padding: 12px 0;
+  }
+  .flow-example-payment .sn-money { margin-left: auto; color: var(--flow-ink); font-weight: 700; }
+  @media (max-width: 760px) {
+    .flow-example .sn-page-head { flex-direction: column; align-items: flex-start; }
+  }
+</style>
+{% endblock %}
+
+{% block content %}
+<section class="sn-page-wide flow-example" aria-labelledby="example-client-title">
+  <div class="sn-page-head">
+    <div>
+      <p class="sn-breadcrumbs"><a href="{{ url_for('clients_list') }}">Clientes</a> / Cliente de ejemplo</p>
+      <h1 class="sn-page-title" id="example-client-title">Andrea Ejemplo</h1>
+      <p class="sn-muted">Explora cómo se conectan un cliente, su boda y sus pagos. Todos los datos de esta ficha son ficticios.</p>
+    </div>
+    <div class="sn-actions"><a class="sn-btn sn-btn-primary" href="{{ url_for('clients_list') }}">Ir a mis clientes</a></div>
+  </div>
+
+  <div class="sn-card">
+    <h2 class="sn-card-title">Datos de contacto</h2>
+    <p><strong>Correo</strong> · andrea@example.com</p>
+    <p class="sn-muted">La ficha reúne los datos de contacto y el historial de los trabajos del cliente.</p>
+  </div>
+
+  <div class="sn-card">
+    <h2 class="sn-card-title">Boda de Andrea</h2>
+    <p><span class="sn-chip green">Confirmada</span> Cobertura de fotografía de boda</p>
+    <p class="sn-muted">En el trabajo se reúnen la fecha, la propuesta, el contrato y las cuotas acordadas.</p>
+  </div>
+
+  <div class="sn-card">
+    <h2 class="sn-card-title">Pagos de la boda</h2>
+    <p class="sn-muted">El anticipo ya está registrado. El saldo queda visible hasta que el cliente lo pague.</p>
+    <ul class="flow-example-payments">
+      <li class="flow-example-payment">
+        <strong>Anticipo</strong><span class="sn-money">{{ currency }}{{ '{:,.2f}'.format(paid) }}</span>
+        <span class="sn-chip green">Pagado</span>
+      </li>
+      <li class="flow-example-payment">
+        <strong>Saldo</strong><span class="sn-money">{{ currency }}{{ '{:,.2f}'.format(pending) }}</span>
+        <span class="sn-chip yellow">Pendiente</span>
+      </li>
+    </ul>
+  </div>
+</section>
+{% endblock %}

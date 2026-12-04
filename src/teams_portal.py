@@ -118,6 +118,7 @@ def calendar_text(assignments, jobs):
 
 
 def register_portal(app, owner_blueprint, store, crm_store, owner_job_reader):
+    from src.saas import teams_available
     app.jinja_env.filters['teams_wedding_name'] = wedding_name
     portal = Blueprint('teams_portal', __name__, url_prefix='/teams-portal')
     entry = Blueprint('teams_entry', __name__)
@@ -153,6 +154,8 @@ def register_portal(app, owner_blueprint, store, crm_store, owner_job_reader):
             if request.method == 'POST' or request.path.endswith('/summary'):
                 return jsonify(ok=False, error='Inicia sesión en el portal del equipo.'), 401
             return redirect(url_for('teams_portal.login'))
+        if not teams_available(crm_store.get('tenants', tenant)):
+            abort(403)
         with store.transaction() as db:
             member = store.get(db, tenant, 'member', member_id)
         if not member['active'] or member.get('access_version', 1) != session.get('teams_member_access_version'):
@@ -298,6 +301,8 @@ def register_portal(app, owner_blueprint, store, crm_store, owner_job_reader):
 
     def calendar_identity(db, invitation):
         tenant = invitation['tenant']
+        if not teams_available(crm_store.get('tenants', tenant)):
+            return None
         person = store.get(db, tenant, 'member', invitation['member'])
         coverage = store.get(db, tenant, 'assignment', invitation['assignment'])
         g.teams_portal_tenant = tenant
@@ -318,6 +323,8 @@ def register_portal(app, owner_blueprint, store, crm_store, owner_job_reader):
         if row:
             access = json.loads(row['payload'])
             tenant = row['tenant']
+            if not teams_available(crm_store.get('tenants', tenant)):
+                return None
             try:
                 person = store.get(db, tenant, 'member', access['member_id'])
             except TeamsError as error:
@@ -818,6 +825,8 @@ def register_portal(app, owner_blueprint, store, crm_store, owner_job_reader):
             payload=URLSafeSerializer(app.secret_key,salt='teams-calendar-document').loads(token)
             if not isinstance(payload,dict) or payload['expires'] <= datetime.now(timezone.utc).timestamp():abort(404)
             tenant=payload['tenant']
+            if not teams_available(crm_store.get('tenants', tenant)):
+                abort(404)
             with store.transaction() as db:
                 member=store.get(db,tenant,'member',payload['member'])
                 doc=store.get(db,tenant,'document',payload['document'])

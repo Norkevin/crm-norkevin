@@ -12,7 +12,7 @@ from pathlib import Path
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from flask import Blueprint, Response, abort, current_app, jsonify, render_template, request, session
+from flask import Blueprint, Response, abort, current_app, jsonify, redirect, render_template, request, session, url_for
 
 LOCAL_ZONE = ZoneInfo('America/Guatemala')
 DEFAULT_ROLES = 'Primera cámara de fotografía\nSegunda cámara de fotografía\nPrimer videógrafo\nSegundo videógrafo\nAsistente\nOperador de dron\nTransporte\nEditor\nCoordinador'
@@ -615,6 +615,11 @@ def register_teams(app, crm_store, canonical_jobs, financial_summary, job_is_act
         owner = crm_store.get('tenants', session['tenant_id'])
         if not owner or session.get('user_email') != owner.get('login_email'):
             abort(403)
+        from src.saas import teams_available
+        if not teams_available(owner):
+            if request.path.startswith('/api/'):
+                return jsonify(ok=False, error='Teams está incluido en Flow Studio.'), 403
+            return redirect(url_for('account_plan_page', error='teams_plan'))
         if request.method == 'POST':
             from src.teams_features import MAX_FILE_BYTES
             limit = MAX_FILE_BYTES + 1024 * 1024 if request.endpoint in ('teams.upload', 'teams.payment_upload') else 65536

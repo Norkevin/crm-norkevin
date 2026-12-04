@@ -53,7 +53,7 @@
     </div>
     </details>
     <div class="lead-secondary-actions">
-      {% if config.FLOW_TEAMS_LOCAL or config.FLOW_TEAMS_ENABLED %}<a class="lead-text-button" href="{{ url_for('teams.page', job_id=job.id) }}">Abrir en Teams</a>{% endif %}
+      {% if teams_plan_allowed and (config.FLOW_TEAMS_LOCAL or config.FLOW_TEAMS_ENABLED) %}<a class="lead-text-button" href="{{ url_for('teams.page', job_id=job.id) }}">Abrir en Teams</a>{% endif %}
       <button class="lead-text-button" type="button" onclick="sendClientEmail()">Redactar correo</button>
       <button class="lead-text-button" type="button" onclick="openModal('job-edit-modal')">Editar trabajo</button>
       {% if lead %}<a href="/leads/{{ lead.id }}" title="Lead original de este job">Ver lead original</a>{% endif %}
@@ -102,7 +102,7 @@
             <button class="sn-btn sn-btn-sm" type="button" onclick='openEditTaskForm({{ coverage_task|tojson }})' aria-label="Editar {{ coverage.nombre }}">Editar</button>
             <button class="sn-btn sn-btn-sm" type="button" onclick='confirmDeleteManualTask({{ coverage_task.id|tojson }}, {{ coverage_task.name|tojson }})' aria-label="Eliminar {{ coverage.nombre }}">Eliminar</button>
             {% endif %}
-            <a class="sn-btn sn-btn-sm" href="/teams/jobs/{{ coverage.id }}">Organizar equipo</a>
+            {% if teams_plan_allowed and (config.FLOW_TEAMS_LOCAL or config.FLOW_TEAMS_ENABLED) %}<a class="sn-btn sn-btn-sm" href="/teams/jobs/{{ coverage.id }}">Organizar equipo</a>{% endif %}
           </div>
         </div>
         {% endfor %}

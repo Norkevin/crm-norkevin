@@ -1,0 +1,3 @@
+<span class="flow-account-note">
+  {{ 'Hasta ' ~ plan.active_job_limit ~ ' trabajos activos' if plan.active_job_limit else 'Trabajos activos ilimitados' }}{% if plan.teams %} y Teams para organizar coberturas{% endif %}.
+</span>
