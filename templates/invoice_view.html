@@ -222,7 +222,7 @@
           <td class="stack-actions" style="text-align:right;">
             <div style="display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;">
             {% if row.can_send_receipt %}
-              <button class="sn-btn sn-btn-sm" type="button" onclick='sendPaymentReceipt({{ row.id|tojson }})'>Enviar recibo</button>
+              <button class="sn-btn sn-btn-sm" type="button" onclick='sendPaymentReceipt({{ row.id|tojson }})'>{{ 'Agradecer pago completo' if row.receipt_final else 'Enviar recibo' }}</button>
             {% endif %}
             {% if row.status not in ['Pagado', 'Cancelado'] %}
               <button class="sn-btn sn-btn-sm" type="button" onclick='sendInvoice({{ row.id|tojson }})'>Enviar recordatorio de pago</button>

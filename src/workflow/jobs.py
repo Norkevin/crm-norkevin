@@ -74,7 +74,7 @@ def choices(tenant_id, *, templates=None, rules=None, saved_templates=None):
 def default_id(tenant_id, available=None):
     available = choices(tenant_id) if available is None else available
     key = preferences(tenant_id).get('default')
-    return key if key in available else BASE_ID
+    return key if key in available else next(iter(available), BASE_ID)
 
 
 def selected_id(job):

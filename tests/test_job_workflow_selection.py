@@ -57,10 +57,23 @@ def test_job_workflow_choices_preserve_progress_and_existing_records(flask_app):
     for name in ('Eventos', 'Comercial'):
         assert client.post('/api/workflow/template', json={'name': name, 'trigger_type': 'job.created'}).status_code == 200
     assert client.post('/api/workflow/template', json={'name': 'Sexto', 'trigger_type': 'job.created'}).status_code == 409
-    assert set_preference(session_workflow, 'archive').status_code == 200
+    edit = client.get(f'/api/workflow/template/{session_workflow}').get_json()['template']
+    edit['name'] = 'Sesiones de retrato'
+    edit['steps'][0]['name'] = 'Fijar fecha de retrato'
+    edit['steps'] = [edit['steps'][0], {'id': 'elegir_fondo', 'name': 'Elegir fondo', 'action_type': 'create_task'}]
+    assert client.put(f'/api/workflow/template/{session_workflow}', json=edit).status_code == 200
+    steps, _, name = crm.compute_workflow_steps_for_job(crm.store.get('jobs', job['id']))
+    assert name == 'Sesiones de retrato'
+    assert [(step['name'], step['status']) for step in steps] == [
+        ('Fijar fecha de retrato', 'done'), ('Elegir fondo', 'pending')]
+    assert set_preference(session_workflow, 'delete').status_code == 200
     assert client.get(catalog).get_json()['default_job_workflow_id'] == job_workflows.BASE_ID
-    assert client.get('/jobs/' + job['id']).status_code == 200
+    assert session_workflow not in {t['id'] for t in client.get(catalog).get_json()['templates']}
+    assert 'Fijar fecha de retrato' in client.get('/jobs/' + job['id']).get_data(as_text=True)
     assert set_preference(session_workflow, 'restore').status_code == 200
+    assert set_preference(job_workflows.BASE_ID, 'delete').status_code == 200
+    assert job_workflows.BASE_ID not in {t['id'] for t in client.get(catalog).get_json()['templates']}
+    assert client.get('/jobs/' + old['id']).status_code == 200
 
     other, _ = saas.register_trial('other-job-workflow@example.test', 'Otro espacio')
     sign_in(other)

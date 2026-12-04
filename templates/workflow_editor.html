@@ -51,7 +51,7 @@
       {% endfor %}
       {% if archived_templates %}
       <details class="wfe-archived">
-        <summary>Archivados ({{ archived_templates|length }})</summary>
+        <summary>Eliminados ({{ archived_templates|length }})</summary>
         {% for t in archived_templates %}<a class="wfe-tpl-item" href="{{ url_for('workflow_editor', id=t.id) }}">{{ t.name }}</a>{% endfor %}
       </details>
       {% endif %}
@@ -74,7 +74,7 @@
     <div class="wfe-divider"></div>
 
     <h3 class="wfe-section-label">Acciones</h3>
-    <button type="button" onclick="saveTemplate()" class="sn-btn sn-btn-primary" style="width:100%;">
+    <button type="button" onclick="saveTemplate({ reload: true })" class="sn-btn sn-btn-primary" style="width:100%;">
       Guardar cambios
     </button>
     {% if is_job_template %}
@@ -83,8 +83,8 @@
     {% elif selected_id != default_job_template_id %}
     <button type="button" onclick="setJobWorkflowPreference('default')" class="sn-btn wfe-full-action">Usar como predeterminado</button>
     {% endif %}
-    {% if selected_id in job_templates and selected_id != 'production_workflow_v1' %}
-    <button type="button" onclick="setJobWorkflowPreference('archive')" class="sn-btn wfe-full-action">Archivar workflow</button>
+    {% if selected_id in job_templates and job_templates|length > 1 %}
+    <button type="button" onclick="setJobWorkflowPreference('delete')" class="sn-btn wfe-full-action wfe-danger-btn">Eliminar workflow</button>
     {% endif %}
     {% else %}
     <button type="button" onclick="testWorkflow()" class="sn-btn wfe-full-action">
@@ -102,13 +102,19 @@
     <div class="sn-card white mb-4">
       <div class="wfe-header-row">
         <div style="flex:1;min-width:0;">
-          <input id="workflow-name" type="text" aria-label="Nombre de la plantilla" value="{{ selected.name }}" class="wfe-title-input">
-          <input id="workflow-description" aria-label="Descripción de la plantilla" type="text" value="{{ selected.description }}"
-                 class="wfe-desc-input" placeholder="Descripcion del workflow...">
+          <h2 class="wfe-title">{{ selected.name }}</h2>
+          {% if selected.description %}<p class="sn-muted">{{ selected.description }}</p>{% endif %}
+          <div id="workflow-details" hidden>
+            <label class="form-label" for="workflow-name">Nombre del workflow</label>
+            <input id="workflow-name" type="text" maxlength="80" value="{{ selected.name }}" class="form-input">
+            <label class="form-label" for="workflow-description">Descripción</label>
+            <input id="workflow-description" type="text" value="{{ selected.description }}" class="form-input">
+          </div>
         </div>
         <div class="wfe-header-meta">
           {% if selected_id == default_job_template_id %}<span class="sn-chip blue">Predeterminado</span>
-          {% elif is_job_template and selected_id not in job_templates %}<span class="sn-chip gray">Archivado</span>{% endif %}
+          {% elif is_job_template and selected_id not in job_templates %}<span class="sn-chip gray">Eliminado</span>{% endif %}
+          <button type="button" class="sn-btn sn-btn-sm" aria-controls="workflow-details" aria-expanded="false" onclick="editWorkflowDetails(this)">Editar workflow</button>
         </div>
       </div>
     </div>
@@ -360,13 +366,9 @@
   .wfe-radio input { accent-color: var(--sn-green); width: 14px; height: 14px; }
   .wfe-header-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
   .wfe-header-meta { display: flex; flex-direction: column; gap: 6px; align-items: flex-end; }
-  .wfe-title-input, .wfe-desc-input {
-    display: block; width: 100%; border: 0; border-bottom: 1.5px solid transparent;
-    background: transparent; padding: 2px 0; color: var(--sn-ink);
-  }
-  .wfe-title-input { font-size: 18px; font-weight: 600; }
-  .wfe-desc-input { font-size: 12px; color: var(--sn-muted); margin-top: 4px; }
-  .wfe-title-input:focus, .wfe-desc-input:focus { outline: none; border-bottom-color: var(--sn-green); }
+  .wfe-title { margin: 0 0 4px; font-size: 18px; font-weight: 600; color: var(--sn-ink); }
+  #workflow-details { margin-top: 12px; }
+  #workflow-details .form-input + .form-label { margin-top: 10px; }
 
   .wfe-step {
     background: #fff;
@@ -586,7 +588,7 @@ document.getElementById('step-form').addEventListener('submit', function(e) {
   }
 
   closeStepEditor();
-  saveTemplate({ reload: true, message: 'Step guardado' });
+  saveTemplate({ reload: true, message: 'Paso guardado' });
 });
 
 function editStep(stepId) {
@@ -594,9 +596,9 @@ function editStep(stepId) {
 }
 
 function deleteStep(stepId) {
-  if (!confirm('Eliminar este step?')) return;
+  if (!confirm('¿Eliminar este paso del workflow?')) return;
   workflowData.steps = workflowData.steps.filter(s => s.id !== stepId);
-  saveTemplate({ reload: true, message: 'Step eliminado' });
+  saveTemplate({ reload: true, message: 'Paso eliminado' });
 }
 
 function addStep() {
@@ -631,13 +633,32 @@ function createJobWorkflow(event) {
 }
 
 function setJobWorkflowPreference(action) {
+  if (action === 'delete' && !confirm('¿Eliminar este workflow de la lista? Los trabajos que lo usan conservan sus pasos y su avance.')) return;
   apiPost('/api/workflow/job-templates/' + encodeURIComponent(workflowData.id) + '/preferences', { action })
-    .then(() => location.reload())
+    .then(data => {
+      if (action === 'delete') location.assign('/workflow-editor?id=' + encodeURIComponent(data.default_job_workflow_id));
+      else location.reload();
+    })
     .catch(error => flashToast(error.message, 'error'));
+}
+
+function editWorkflowDetails(button) {
+  const details = document.getElementById('workflow-details');
+  details.hidden = !details.hidden;
+  button.setAttribute('aria-expanded', String(!details.hidden));
+  if (!details.hidden) document.getElementById('workflow-name').focus();
 }
 
 function saveTemplate(options) {
   options = options || {};
+  const name = document.getElementById('workflow-name');
+  if (!name.value.trim()) {
+    flashToast('Escribe un nombre para el workflow', 'error');
+    name.focus();
+    return;
+  }
+  workflowData.name = name.value.trim();
+  workflowData.description = document.getElementById('workflow-description').value.trim();
   fetch('/api/workflow/template/' + workflowData.id, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
@@ -646,7 +667,7 @@ function saveTemplate(options) {
   .then(r => r.json())
   .then(data => {
     if (data.ok) {
-      flashToast(options.message || 'Template guardado', 'success');
+      flashToast(options.message || 'Workflow guardado', 'success');
       if (options.reload) setTimeout(() => location.reload(), 350);
     }
     else flashToast('Error: ' + data.error, 'error');

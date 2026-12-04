@@ -61,6 +61,39 @@ def test_partial_payment_can_send_a_receipt_and_still_request_the_balance(auth_c
     assert 'Generar link de pago' in html
 
 
+def test_after_event_receipt_uses_full_job_balance_and_requires_review(auth_client):
+    import app as crm
+    first, second = setup_invoice(crm)
+    job_id = crm.store.get('payments', first)['job_id']
+    job = crm.store.get('jobs', job_id)
+    job['boda_date'] = '2020-01-01'
+    crm.store.upsert('jobs', job)
+    crm.store.upsert('email_templates', dict(id='receipt-before-event', tenant_id=job['tenant_id'],
+                    name='PAGO RECIBIDO', asunto='Tu boda se acerca', cuerpo='Un paso más para tu boda'))
+    preview_url = f'/api/payments/{first}/send-preview?purpose=receipt'
+    partial = auth_client.get(preview_url).json
+    assert 'Hemos registrado tu pago' in partial['body']
+    assert 'Tu saldo quedó en cero' not in partial['body']
+    assert 'boda se acerca' not in partial['subject']
+    before = deepcopy({table: crm.store.list(table) for table in ('pending_emails', 'mail_log')})
+
+    second_row = crm.store.get('payments', second)
+    second_row.update(status='Pagado', paid_amount=7500, paid_date='2026-10-31')
+    crm.store.upsert('payments', second_row)
+    # Another invoice in a different currency still counts as a balance.
+    separate = dict(second_row, id='extra-usd-payment', quote_id='', invoice_id='EXTRA-USD',
+                    currency='USD', status='Pendiente', amount=100, paid_amount=0)
+    crm.store.upsert('payments', separate)
+    assert 'Tu saldo quedó en cero' not in auth_client.get(preview_url).json['body']
+    crm.store.upsert('payments', dict(separate, status='Cancelado'))
+    final = auth_client.get(preview_url).json
+    assert 'Gracias por completar tu pago' in final['subject']
+    assert 'Tu saldo quedó en cero' in final['body']
+    assert 'Agradecer pago completo' in auth_client.get('/jobs/' + job_id).text
+    assert 'Agradecer pago completo' in auth_client.get('/invoices/' + first).text
+    assert {table: crm.store.list(table) for table in before} == before
+
+
 @pytest.mark.parametrize('state', ['unpaid', 'credit', 'cancelled', 'team'])
 def test_receipts_require_money_received_on_an_eligible_installment(auth_client, state):
     import app as crm

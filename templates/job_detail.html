@@ -355,7 +355,7 @@
               <button class="sn-btn sn-btn-sm" type="button" onclick='sendInvoice({{ g.next_payment.id|tojson }})'>Enviar recordatorio de pago</button>
               <button class="sn-btn sn-btn-sm" type="button" onclick='openRecordPayment({{ g.next_payment.id|tojson }}, {{ (g.next_payment.amount or 0)|tojson }})'>Registrar pago</button>
               {% else %}<button class="sn-btn sn-btn-sm" type="button" onclick='sendInvoice({{ g.payments[0].id|tojson }})'>Enviar estado de cuenta</button>{% endif %}
-              {% if g.receipt_payment %}<button class="sn-btn sn-btn-sm" type="button" onclick='sendPaymentReceipt({{ g.receipt_payment.id|tojson }})'>Enviar recibo de pago</button>{% endif %}
+              {% if g.receipt_payment %}<button class="sn-btn sn-btn-sm" type="button" onclick='sendPaymentReceipt({{ g.receipt_payment.id|tojson }})'>{{ 'Agradecer pago completo' if g.receipt_final else 'Enviar recibo de pago' }}</button>{% endif %}
             </div>
           </div>
           {% else %}

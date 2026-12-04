@@ -6068,6 +6068,21 @@ def _job_payment_summary(job, job_payments):
     }
 
 
+def _payment_receipt_variant(job, job_payments=None, *, today=None):
+    event_day = _parse_iso_day((job or {}).get('end_date')) or _parse_iso_day((job or {}).get('boda_date'))
+    today = today or datetime.now(ZoneInfo('America/Guatemala')).date()
+    if not event_day or event_day >= today:
+        return 'standard'
+    if job_payments is None:
+        job_payments = (row for row in _visible_billable_payments(job.get('tenant_id'))
+                        if row.get('job_id') == job['id'])
+    rows = [row for row in job_payments
+            if row.get('tipo') != 'team_payment' and row.get('status') != 'Cancelado']
+    if any(_row_paid_amount(row) > 0 for row in rows) and not any(_row_saldo_vivo(row) > 0 for row in rows):
+        return 'final'
+    return 'after_event'
+
+
 def _job_orden_relevancia(job):
     """Orden por defecto: lo que pide atencion primero.
 
@@ -6255,6 +6270,9 @@ def job_detail(job_id):
         if q.get('job_id') == job_id or (job.get('lead_id') and q.get('lead_id') == job.get('lead_id'))
     ]
     quotes_by_id = {q.get('id'): q for q in quotes}
+    receipt_variant = _payment_receipt_variant(job, (
+        row for row in payments if row.get('quote_id') not in quotes_by_id
+        or quotes_by_id[row['quote_id']].get('status') == 'Aceptada'))
     workspace = _workspace_currency(job.get('tenant_id'))
     invoice_groups_map = {}
     for p in sorted(payments, key=lambda row: (row.get('quote_id') or row.get('invoice_id') or '', row.get('due_date') or '', row.get('cuota') or 0)):
@@ -6292,6 +6310,7 @@ def job_detail(job_id):
                                      and p.get('status') != 'Cancelado' and _row_saldo_vivo(p) > 0), None)
         group['receipt_payment'] = max((p for p in group['payments'] if p['can_send_receipt']),
                                       key=lambda p: p.get('paid_date') or p.get('fecha_pago') or '', default=None)
+        group['receipt_final'] = receipt_variant == 'final'
         group['next_due_display_es'] = _format_date_es(group.get('next_due')) or group.get('next_due') or '-'
         invoice_groups.append(group)
     contracts = [c for c in store.list('contracts') if c.get('job_id') == job_id]
@@ -6573,12 +6592,20 @@ def payments_list():
                     or ((day := _payment_reporting_day(p)) and day.year == selected_year)]
     clients = {c['id']: c for c in list_clients()}
     jobs = {j['id']: j for j in list_jobs()}
+    payments_by_job = defaultdict(list)
+    for payment in all_records:
+        payments_by_job[payment.get('job_id')].append(payment)
+    receipt_variants = {job_id: _payment_receipt_variant(jobs.get(job_id), rows, today=today)
+                        for job_id, rows in payments_by_job.items()}
 
     for p in payments_all:
         c = clients.get(p.get('client_id', ''))
         p['client_name'] = _client_name(client=c) if c else '—'
         j = jobs.get(p.get('job_id', ''))
         p['job_name'] = j.get('nombre', '') if j else '—'
+        p['can_send_receipt'] = p.get('status') != 'Cancelado' and _row_paid_amount(p) > 0
+        p['can_request_payment'] = _row_saldo_vivo(p) > 0
+        p['receipt_final'] = receipt_variants.get(p.get('job_id')) == 'final'
 
         paid_day = _payment_reporting_day(p) if p.get('status') == 'Pagado' else None
         p['paid_date_display'] = _format_date_es(paid_day) if paid_day else None
@@ -6987,9 +7014,12 @@ def invoice_view(invoice_id):
     if recovered_document:
         total, paid, balance = (recovered_document[k] for k in ('total','pagado','pendiente'))
 
+    receipt_variant = _payment_receipt_variant(
+        job, (row for row in payments_all if row.get('job_id') == selected.get('job_id')))
     for row in schedule:
         row['is_selected'] = row.get('id') == selected.get('id')
         row['can_send_receipt'] = row.get('status') != 'Cancelado' and _row_paid_amount(row) > 0
+        row['receipt_final'] = receipt_variant == 'final'
         row['due_date_display_es'] = _format_date_es(row.get('due_date')) or row.get('due_date') or '-'
         row['paid_date_display_es'] = _format_date_es(row.get('paid_date') or row.get('fecha_pago'))
         row['last_action_display'] = row.get('last_action') or (f"Pagado el {row['paid_date_display_es']}" if row.get('paid_date_display_es') else '-')
@@ -12047,13 +12077,17 @@ def _invoice_send_email_text(pay, client, job, lead, host, *, emitir_token=False
     name = _client_name(client=client, lead=lead, job=job)
     tenant_id = (job or {}).get('tenant_id') or pay.get('tenant_id')
     if purpose == 'receipt':
+        variant = _payment_receipt_variant(job)
         template = next((tpl for tpl in filter_by_tenant(store.list('email_templates'), tenant_id)
                          if tpl.get('activo', True) and tpl.get('cuerpo')
-                         and ' '.join((tpl.get('name') or '').casefold().split()) == 'pago recibido'), {})
+                         and ' '.join((tpl.get('name') or '').casefold().split()) == 'pago recibido'), {}) if variant == 'standard' else {}
         company = _brand_display_name_for_tenant(tenant_id)
-        subject = template.get('asunto') or f'Pago recibido - {company}'
+        subject = template.get('asunto') or (
+            f'Gracias por completar tu pago - {company}' if variant == 'final' else f'Pago recibido - {company}')
+        message = ('Gracias por completar tu pago y por dejarnos acompañarte. Tu saldo quedó en cero.'
+                   if variant == 'final' else 'Hemos registrado tu pago. Muchas gracias por tu confianza.')
         body = template.get('cuerpo') or (
-            f'Hola {name},\n\nHemos registrado tu pago. Muchas gracias por tu confianza.\n\n'
+            f'Hola {name},\n\n{message}\n\n'
             f'Puedes consultar los pagos registrados en tu factura:\n{invoice_url}\n\nSaludos,\n{company}')
         body = _inject_link(body, invoice_url, ['%invoice_link%', '[[INVOICE_LINK]]'], 'Ver pagos registrados')
         return (_render_message_template(subject, client=client, lead=lead, job=job),
@@ -13228,7 +13262,7 @@ def api_workflow_template_create():
     try:
         with _job_workflow_catalog_lock(tenant_id):
             if TriggerType(trigger) in job_workflows.JOB_TRIGGERS and len(job_workflows.choices(tenant_id)) >= job_workflows.LIMIT:
-                return jsonify(ok=False, error='Ya tienes cinco workflows de trabajo. Archiva uno para crear otro.'), 409
+                return jsonify(ok=False, error='Ya tienes cinco workflows de trabajo. Elimina uno de la lista para crear otro.'), 409
             slug = _re.sub(r'[^a-z0-9]+', '_', name.lower()).strip('_') or 'workflow'
             template_id = slug
             suffix = 1
@@ -13258,15 +13292,24 @@ def api_job_workflow_preference(template_id):
         rules = job_workflows.preferences(tenant_id)
         available = job_workflows.choices(tenant_id, templates=catalog, rules=rules)
         archived = rules.setdefault('archived', [])
+        default_id = job_workflows.default_id(tenant_id, available)
         if action == 'default' and template_id in available:
             rules['default'] = template_id
             # Referencing an example as the default reserves its place when new templates are added.
             if template_id in job_workflows.EXAMPLES:
                 _persist_workflow_template(available[template_id])
-        elif action == 'archive' and template_id in available and template_id != job_workflows.BASE_ID:
+        elif action in ('delete', 'archive') and template_id in available:
+            if len(available) <= 1:
+                return jsonify(ok=False, error='Crea otro workflow antes de eliminar el único disponible.'), 409
+            # Los trabajos conservan su plantilla y el historial. Quitar una
+            # plantilla del catálogo solo cambia lo que se puede elegir ahora.
             archived.append(template_id)
-            if rules.get('default') == template_id:
-                rules['default'] = job_workflows.BASE_ID
+            if default_id == template_id:
+                remaining = job_workflows.choices(tenant_id, templates=catalog, rules=rules)
+                default_id = next(iter(remaining))
+                rules['default'] = default_id
+                if default_id in job_workflows.EXAMPLES:
+                    _persist_workflow_template(remaining[default_id])
         elif action == 'restore' and template_id in catalog and template_id in archived:
             if len(available) >= job_workflows.LIMIT:
                 return jsonify(ok=False, error='Ya tienes cinco workflows de trabajo.'), 409
@@ -13274,7 +13317,7 @@ def api_job_workflow_preference(template_id):
         else:
             return jsonify(ok=False, error='Este cambio no está disponible para el workflow.'), 400
         store.save_tenant_dict('job_workflow_preferences', rules, tenant_id=tenant_id)
-    return jsonify(ok=True)
+    return jsonify(ok=True, default_job_workflow_id=rules.get('default') or default_id)
 
 
 @app.route('/api/workflow/test/<template_id>', methods=['POST'])
