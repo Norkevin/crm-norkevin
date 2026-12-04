@@ -102,7 +102,7 @@
             <button class="sn-btn sn-btn-sm" type="button" onclick='openEditTaskForm({{ coverage_task|tojson }})' aria-label="Editar {{ coverage.nombre }}">Editar</button>
             <button class="sn-btn sn-btn-sm" type="button" onclick='confirmDeleteManualTask({{ coverage_task.id|tojson }}, {{ coverage_task.name|tojson }})' aria-label="Eliminar {{ coverage.nombre }}">Eliminar</button>
             {% endif %}
-            {% if teams_plan_allowed and (config.FLOW_TEAMS_LOCAL or config.FLOW_TEAMS_ENABLED) %}<a class="sn-btn sn-btn-sm" href="/teams/jobs/{{ coverage.id }}">Organizar equipo</a>{% endif %}
+            {% if teams_plan_allowed and (not current_tenant.saas_managed or config.FLOW_TEAMS_LOCAL or config.FLOW_TEAMS_ENABLED) %}<a class="sn-btn sn-btn-sm" href="/teams/jobs/{{ coverage.id }}">Organizar equipo</a>{% endif %}
           </div>
         </div>
         {% endfor %}
