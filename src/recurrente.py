@@ -21,6 +21,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import time
 from datetime import datetime, timedelta, timezone
 from urllib import request as urlrequest
@@ -277,6 +278,31 @@ def verify_flow_webhook(raw_body, headers):
         for signature in signatures.split()
         if signature.startswith('v1,')
     )
+
+
+def flow_receipt_from_intent(intent):
+    # A renewal can include the discounted checkout from the first payment.
+    # The actual charge and its receipt number belong to the intent itself.
+    if (intent.get('type'), intent.get('status'), intent.get('currency')) != ('payment', 'succeeded', 'USD'):
+        return None
+    intent_id = intent.get('id')
+    amount = intent.get('amount_in_cents')
+    if (not isinstance(intent_id, str) or not re.fullmatch(r'in_[a-zA-Z0-9_]{1,64}', intent_id)
+            or type(amount) is not int or not 0 < amount < 2**63):
+        return None
+    try:
+        paid_at = datetime.fromisoformat(intent['created_at'])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if paid_at.tzinfo is None:
+        return None
+    number = str(intent.get('receipt_number') or '')
+    return {
+        'intent_id': intent_id,
+        'amount_cents': amount,
+        'paid_at': paid_at.astimezone(timezone.utc).isoformat(),
+        'receipt_number': number if re.fullmatch(r'[0-9-]{1,40}', number) else intent_id,
+    }
 
 
 def flow_checkout_url(checkout):

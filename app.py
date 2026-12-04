@@ -3815,6 +3815,18 @@ def account_plan_page():
     return _render_account_plan(account)
 
 
+@app.route('/cuenta/plan/comprobantes/<intent_id>')
+def flow_billing_receipt_page(intent_id):
+    receipt = saas.billing_receipt(get_current_tenant_id(), intent_id)
+    if not receipt:
+        abort(404)
+    paid_at = datetime.fromisoformat(receipt['paid_at']).astimezone(ZoneInfo('America/Guatemala'))
+    return render_template(
+        'cuenta_plan_comprobante.html', receipt=receipt, plan_name=saas.PLANS[receipt['plan']]['name'],
+        payment_day=paid_at.date().isoformat(), payment_date=_format_date_es(paid_at.date(), weekday=False),
+    ), 200, {'Cache-Control': 'private, no-store'}
+
+
 def _render_account_plan(account, *, error=None, status=200, discount_code=None, interval='month'):
     trial_ends_at = datetime.fromisoformat(account['trial_ends_at'])
     remaining_seconds = max(0, (trial_ends_at - datetime.now(timezone.utc)).total_seconds())
@@ -3823,6 +3835,7 @@ def _render_account_plan(account, *, error=None, status=200, discount_code=None,
         'cuenta_plan.html', account=account, plans=saas.PLANS, days_left=days_left,
         billing_ready=_flow_billing_ready(), price_cents=saas.plan_price_cents,
         csrf_token=_new_flow_csrf(), error=error, discount_code=discount_code, selected_interval=interval,
+        latest_receipt=saas.billing_receipt(account['tenant_id']) if account['subscription_id'] else None,
     ), status
 
 
@@ -3927,7 +3940,7 @@ def flow_billing_change_checkout():
 
 @app.route('/webhooks/recurrente', methods=['POST'])
 def flow_recurrente_webhook():
-    from src.recurrente import get_flow_checkout_subscription, verify_flow_webhook
+    from src.recurrente import flow_receipt_from_intent, get_flow_checkout_subscription, verify_flow_webhook
     raw_body = request.get_data(cache=False)
     if not verify_flow_webhook(raw_body, request.headers):
         return jsonify(ok=False), 401
@@ -3943,14 +3956,19 @@ def flow_recurrente_webhook():
     if event_type == 'intent.succeeded':
         checkout = data.get('checkout')
         checkout_id = checkout.get('id') if isinstance(checkout, dict) else None
+        subscription = data.get('subscription')
+        subscription_id = subscription.get('id') if isinstance(subscription, dict) else None
+        receipt = flow_receipt_from_intent(data)
         account = saas.account_for_checkout(checkout_id)
         if account:
             expected_price = account['billing_price_cents']
-            subscription_id = get_flow_checkout_subscription(checkout_id, expected_price)
-            if not subscription_id:
+            verified_subscription_id = get_flow_checkout_subscription(checkout_id, expected_price)
+            if not verified_subscription_id or (subscription_id and subscription_id != verified_subscription_id):
                 # Do not mark the event processed until Recurrente can confirm payment.
                 return jsonify(ok=False), 503
-            saas.apply_webhook(event_id, event_type, subscription_id, checkout_id=checkout_id)
+            saas.apply_webhook(event_id, event_type, verified_subscription_id, checkout_id=checkout_id, receipt=receipt)
+        elif receipt and isinstance(subscription_id, str) and subscription_id:
+            saas.apply_webhook(event_id, event_type, subscription_id, receipt=receipt)
     elif event_type in ('subscription.past_due', 'subscription.pause', 'subscription.cancel',
                         'subscription.unpause', 'subscription.reactivate'):
         subscription = data.get('subscription') if isinstance(data.get('subscription'), dict) else data

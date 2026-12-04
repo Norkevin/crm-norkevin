@@ -91,6 +91,21 @@ def _connect():
             received_at TEXT NOT NULL
         )
     ''')
+    connection.execute('''
+        CREATE TABLE IF NOT EXISTS flow_billing_receipts (
+            intent_id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            plan TEXT NOT NULL,
+            billing_interval TEXT NOT NULL,
+            amount_cents INTEGER NOT NULL,
+            paid_at TEXT NOT NULL,
+            receipt_number TEXT NOT NULL
+        )
+    ''')
+    connection.execute('''
+        CREATE INDEX IF NOT EXISTS flow_billing_receipts_tenant_date
+        ON flow_billing_receipts (tenant_id, paid_at DESC, intent_id DESC)
+    ''')
     return connection
 
 
@@ -296,7 +311,21 @@ def mark_defaults_seeded(tenant_id):
         )
 
 
-def apply_webhook(event_id, event_type, subscription_id, *, checkout_id=None):
+def billing_receipt(tenant_id, intent_id=None):
+    with contextlib.closing(_connect()) as connection:
+        if intent_id is None:
+            row = connection.execute('''
+                SELECT * FROM flow_billing_receipts WHERE tenant_id = ?
+                ORDER BY paid_at DESC, intent_id DESC LIMIT 1
+            ''', (tenant_id,)).fetchone()
+        else:
+            row = connection.execute('''
+                SELECT * FROM flow_billing_receipts WHERE tenant_id = ? AND intent_id = ?
+            ''', (tenant_id, intent_id)).fetchone()
+    return dict(row) if row else None
+
+
+def apply_webhook(event_id, event_type, subscription_id, *, checkout_id=None, receipt=None):
     now = _now().isoformat()
 
     with contextlib.closing(_connect()) as connection:
@@ -336,6 +365,19 @@ def apply_webhook(event_id, event_type, subscription_id, *, checkout_id=None):
                 UPDATE flow_accounts SET status = 'active', updated_at = ?
                 WHERE subscription_id = ?
             ''', (now, subscription_id))
+        if event_type == 'intent.succeeded' and receipt:
+            saved = connection.execute('''
+                INSERT INTO flow_billing_receipts (
+                    intent_id, tenant_id, plan, billing_interval, amount_cents, paid_at, receipt_number
+                )
+                SELECT :intent_id, tenant_id, plan, billing_interval, :amount_cents, :paid_at, :receipt_number
+                FROM flow_accounts WHERE subscription_id = :subscription_id
+                ON CONFLICT (intent_id) DO NOTHING
+            ''', {**receipt, 'subscription_id': subscription_id})
+            if not saved.rowcount and not checkout_id:
+                # Leave unrelated payments unstamped so a delayed activation can still be replayed.
+                connection.rollback()
+                return False
         connection.commit()
     return True
 

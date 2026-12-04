@@ -297,3 +297,38 @@ label.flow-account-option:hover {
   margin: 0;
   font-variant-numeric: tabular-nums;
 }
+
+.flow-account-receipt-total {
+  padding: 14px 16px;
+}
+
+.flow-account-receipt-total strong {
+  display: block;
+  color: var(--flow-ink);
+  font-size: clamp(24px, 7vw, 34px);
+  line-height: 1.2;
+}
+
+.flow-account-receipt-details {
+  margin: 0 0 20px;
+}
+
+.flow-account-receipt-details > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--flow-line);
+  font-size: 14px;
+}
+
+.flow-account-receipt-details dt {
+  color: var(--flow-muted);
+}
+
+.flow-account-receipt-details dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}

@@ -1,0 +1,18 @@
+{% extends "_flow_account.html" %}
+
+{% block title %}Comprobante de pago{% endblock %}
+{% block intro_title %}Tu cuenta de Flow{% endblock %}
+{% block intro_text %}Consulta tus pagos desde Tu plan de Flow.{% endblock %}
+
+{% block content %}
+  <div class="flow-account-status is-active flow-account-receipt-total">
+    <span>Pago confirmado</span>
+    <strong class="flow-account-price">US${{ '{:,}.{:02d}'.format(receipt.amount_cents // 100, receipt.amount_cents % 100) }}</strong>
+  </div>
+  <dl class="flow-account-receipt-details">
+    <div><dt>Suscripción</dt><dd>{{ plan_name }} · {{ 'anual' if receipt.billing_interval == 'year' else 'mensual' }}</dd></div>
+    <div><dt>Fecha de pago</dt><dd><time datetime="{{ payment_day }}">{{ payment_date }}</time></dd></div>
+    <div><dt>Número de recibo</dt><dd>{{ receipt.receipt_number }}</dd></div>
+  </dl>
+  <a class="login-btn" href="{{ url_for('account_plan_page') }}">Volver a tu plan</a>
+{% endblock %}

@@ -1,7 +1,10 @@
+import base64
 import contextlib
+import hmac
 import io
 import json
 import re
+import time
 from datetime import date
 
 import pytest
@@ -120,3 +123,62 @@ def test_annual_price_keeps_existing_checkout_and_subscription(flask_app):
     saas.apply_webhook('evt_price_new', 'intent.succeeded', 'su_new', checkout_id='ch_new')
     active = saas.account_for_tenant(fresh['tenant_id'])
     assert active['billing_price_cents'] == 10000 and active['pending_discount_cents'] is None
+
+
+def test_annual_renewal_receipt_uses_the_confirmed_charge(flask_app, monkeypatch):
+    from src import saas
+
+    key = b'flow-receipt-test-key'
+    monkeypatch.setenv('FLOW_RECURRENTE_WEBHOOK_SECRET', 'whsec_' + base64.b64encode(key).decode())
+    account, _ = saas.register_trial('comprobantes@example.test', 'Prueba de comprobantes')
+    tenant_id = account['tenant_id']
+    pending = saas.reserve_checkout_plan(tenant_id, 'starter', 'year', 'FLOW27')
+    assert saas.set_pending_checkout(tenant_id, pending['checkout_attempt'], 'ch_receipt', 5000)
+
+    def verify_checkout(checkout_id, price):
+        assert (checkout_id, price) == ('ch_receipt', 10000)
+        return 'su_receipt'
+
+    monkeypatch.setattr(recurrente, 'get_flow_checkout_subscription', verify_checkout)
+    client = flask_app.test_client()
+
+    def deliver(intent_id, amount, number, created_at, *, event_id=None, valid=True):
+        raw = json.dumps({
+            'id': intent_id, 'status': 'succeeded', 'type': 'payment',
+            'event_type': 'intent.succeeded', 'currency': 'USD', 'amount_in_cents': amount,
+            'receipt_number': number, 'created_at': created_at, 'subscription': {'id': 'su_receipt'},
+            'checkout': {'id': 'ch_receipt', 'total_in_cents': 5000,
+                         'discount': {'amount_in_cents': 5000, 'coupon': {'name': 'FLOW27'}}},
+        }).encode()
+        message = event_id or f'evt_{intent_id}'
+        stamp = str(int(time.time()))
+        signature = hmac.digest(key, f'{message}.{stamp}.'.encode() + raw, 'sha256')
+        return client.post('/webhooks/recurrente', data=raw, headers={
+            'Content-Type': 'application/json', 'svix-id': message, 'svix-timestamp': stamp,
+            'svix-signature': 'v1,' + (base64.b64encode(signature).decode() if valid else 'invalid'),
+        })
+
+    assert deliver('in_receipt_initial', 5000, '5101-6773', '2026-12-04T09:00:00Z').status_code == 200
+    assert saas.account_for_tenant(tenant_id)['status'] == 'active'
+    assert deliver('in_receipt_renewal', 10000, '9991-4053', '2027-12-04T09:00:00Z', valid=False).status_code == 401
+    assert deliver('in_receipt_renewal', 10000, '9991-4053', '2027-12-04T09:00:00Z').status_code == 200
+    assert deliver('in_receipt_renewal', 5000, '9991-4053', '2027-12-04T09:00:00Z', event_id='evt_duplicate').status_code == 200
+
+    def sign_in(owner):
+        with client.session_transaction() as session:
+            session.update(logged_in=True, tenant_id=owner['tenant_id'], user_email=owner['email'])
+
+    renewal_url = '/cuenta/plan/comprobantes/in_receipt_renewal'
+    assert client.get(renewal_url).status_code == 302
+    sign_in(account)
+    assert renewal_url in client.get('/cuenta/plan').get_data(as_text=True)
+    receipt = client.get(renewal_url)
+    body = receipt.get_data(as_text=True)
+    assert receipt.status_code == 200 and 'no-store' in receipt.headers['Cache-Control']
+    assert all(label in body for label in ('US$100.00', '9991-4053', 'Flow · anual', '4 de diciembre de 2027'))
+    assert 'FLOW27' not in body and 'US$50.00' not in body
+    assert 'US$50.00' in client.get('/cuenta/plan/comprobantes/in_receipt_initial').get_data(as_text=True)
+
+    other, _ = saas.register_trial('sin-comprobantes@example.test', 'Otro espacio')
+    sign_in(other)
+    assert client.get(renewal_url).status_code == 404

@@ -155,4 +155,10 @@
   {% else %}
     <p class="login-error">Tu suscripción está {{ {'paused': 'en pausa', 'cancelled': 'cancelada'}.get(account.status, 'inactiva') }}. Contacta a Flow para recuperar el acceso.</p>
   {% endif %}
+  {% if latest_receipt %}
+    <section class="flow-account-plan-summary" aria-labelledby="last-payment">
+      <h2 id="last-payment">Último pago</h2>
+      <a class="login-btn flow-account-payment-link" href="{{ url_for('flow_billing_receipt_page', intent_id=latest_receipt.intent_id) }}">Ver comprobante</a>
+    </section>
+  {% endif %}
 {% endblock %}
