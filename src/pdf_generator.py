@@ -118,7 +118,7 @@ ROSE_TEXT = HexColor('#C93636')
 AMBER_TEXT = HexColor('#97620C')
 
 
-def _draw_hero(c, width, height, doc_type, doc_id, total=None, brand=None):
+def _draw_hero(c, width, height, doc_type, doc_id, total=None, brand=None, simbolo='Q'):
     """Dibuja el hero (plano, sin degradado) con logo, tipo de doc, ID y total.
     Navy solido + una linea dorada delgada al pie -- sobrio en vez del banner
     con degradado y circulo decorativo que se veia generico."""
@@ -176,7 +176,7 @@ def _draw_hero(c, width, height, doc_type, doc_id, total=None, brand=None):
         c.setFillAlpha(1)
         c.setFillColor(HexColor('#FFFFFF'))
         c.setFont("Helvetica-Bold", 24)
-        c.drawString(15*mm, height - 52*mm, f"Q{total:,.2f}")
+        c.drawString(15*mm, height - 52*mm, f"{simbolo}{total:,.2f}")
 
 
 def _draw_client_block(c, y, label, name, info_lines, width):
@@ -216,7 +216,7 @@ def _draw_footer(c, width, doc_id, brand=None):
     c.drawCentredString(width/2, 17*mm, f"Documento generado el {datetime.now().strftime('%d %b %Y')}")
 
 
-def _draw_items_table(c, y, items, width, col_widths=None):
+def _draw_items_table(c, y, items, width, col_widths=None, *, simbolo='Q'):
     """Dibuja tabla de items con cabecera y filas."""
     if col_widths is None:
         col_widths = [width * 0.50, width * 0.10, width * 0.20, width * 0.20]
@@ -265,11 +265,11 @@ def _draw_items_table(c, y, items, width, col_widths=None):
         c.drawCentredString(x_starts[1] + col_widths[1]/2, row_y, str(item.get('qty', 1)))
 
         # Precio
-        c.drawRightString(x_starts[2] + col_widths[2] - 5*mm, row_y, f"Q{item.get('price', 0):,.2f}")
+        c.drawRightString(x_starts[2] + col_widths[2] - 5*mm, row_y, f"{simbolo}{item.get('price', 0):,.2f}")
 
         # Total
         c.setFont("Helvetica-Bold", 10)
-        c.drawRightString(x_starts[3] + col_widths[3] - 5*mm, row_y, f"Q{item.get('total', 0):,.2f}")
+        c.drawRightString(x_starts[3] + col_widths[3] - 5*mm, row_y, f"{simbolo}{item.get('total', 0):,.2f}")
 
         # Linea entre filas
         c.setStrokeColor(LINE_SOFT)
@@ -281,7 +281,7 @@ def _draw_items_table(c, y, items, width, col_widths=None):
     return row_y
 
 
-def _draw_totals(c, y, subtotal, total, width):
+def _draw_totals(c, y, subtotal, total, width, *, simbolo='Q'):
     """Dibuja los totales (subtotal + total)."""
     box_width = 80*mm
     box_x = width - 15*mm - box_width
@@ -290,7 +290,7 @@ def _draw_totals(c, y, subtotal, total, width):
     c.setFillColor(INK_SOFT)
     c.setFont("Helvetica", 9)
     c.drawString(box_x, y, "Subtotal")
-    c.drawRightString(width - 15*mm, y, f"Q{subtotal:,.2f}")
+    c.drawRightString(width - 15*mm, y, f"{simbolo}{subtotal:,.2f}")
 
     # Linea divisoria
     c.setStrokeColor(INK)
@@ -303,12 +303,12 @@ def _draw_totals(c, y, subtotal, total, width):
     c.setFillColor(INK)
     c.setFont("Helvetica-Bold", 14)
     c.drawString(box_x, y, "Total")
-    c.drawRightString(width - 15*mm, y, f"Q{total:,.2f}")
+    c.drawRightString(width - 15*mm, y, f"{simbolo}{total:,.2f}")
 
     return y - 10*mm
 
 
-def generate_quote_pdf(quote, lead, brand=None):
+def generate_quote_pdf(quote, lead, brand=None, *, simbolo='Q'):
     """Genera PDF de cotizacion. Retorna bytes. `brand`: dict de
     resolve_pdf_brand(tenant_id) -- si no se pasa, usa el placeholder
     neutro (nunca asume una marca real)."""
@@ -319,7 +319,7 @@ def generate_quote_pdf(quote, lead, brand=None):
 
     # Hero
     _draw_hero(c, width, height, 'cotizacion', quote.get('id', 'Q-XXXX'),
-               total=quote.get('precio_total', 0), brand=brand)
+               total=quote.get('precio_total', 0), brand=brand, simbolo=simbolo)
 
     # Cliente (Para)
     y = height - 78*mm
@@ -359,7 +359,7 @@ def generate_quote_pdf(quote, lead, brand=None):
     if quote.get('plan_pago') and quote.get('plan_pago') > 1:
         c.setFillColor(MUTE)
         c.setFont("Helvetica", 8)
-        c.drawString(width/2, y - 10*mm, f"{quote['plan_pago']} cuotas de Q{quote.get('cuota_monto', 0):,.2f}")
+        c.drawString(width/2, y - 10*mm, f"{quote['plan_pago']} cuotas de {simbolo}{quote.get('cuota_monto', 0):,.2f}")
 
     # Tabla de items
     y = y - 25*mm
@@ -370,11 +370,11 @@ def generate_quote_pdf(quote, lead, brand=None):
         'price': quote.get('precio_total', 0),
         'total': quote.get('precio_total', 0)
     }]
-    y = _draw_items_table(c, y, items, width)
+    y = _draw_items_table(c, y, items, width, simbolo=simbolo)
 
     # Totales
     y -= 5*mm
-    y = _draw_totals(c, y, quote.get('precio_total', 0), quote.get('precio_total', 0), width)
+    y = _draw_totals(c, y, quote.get('precio_total', 0), quote.get('precio_total', 0), width, simbolo=simbolo)
 
     # Notas
     if quote.get('notas'):

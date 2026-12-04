@@ -1,0 +1,6 @@
+{% if reporting_currency.missing %}
+<p class="sn-muted" role="status">Falta un tipo de cambio para {{ reporting_currency.missing|sort|join(', ') }}.
+  Los totales excluyen esos importes. <a href="{{ url_for('settings') }}">Configurar moneda</a></p>
+{% elif reporting_currency.usd_rates %}
+<p class="sn-muted">Equivalente estimado en {{ reporting_currency.primary }} con el tipo de cambio de Configuración.</p>
+{% endif %}

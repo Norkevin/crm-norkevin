@@ -36,18 +36,19 @@
     </div>
   </div>
 
+  {% include "_reporting_currency_note.html" %}
   <div class="invoice-stats">
     <div class="invoice-stat-card">
       <div class="invoice-stat-label">Total facturado</div>
-      <div class="invoice-stat-value">Q{{ '{:,.0f}'.format(total_billed) }}</div>
+      <div class="invoice-stat-value">{{ currency_prefix(reporting_currency.primary) }}{{ '{:,.0f}'.format(total_billed) }}</div>
     </div>
     <div class="invoice-stat-card">
       <div class="invoice-stat-label">Cobrado</div>
-      <div class="invoice-stat-value">Q{{ '{:,.0f}'.format(total_paid) }}</div>
+      <div class="invoice-stat-value">{{ currency_prefix(reporting_currency.primary) }}{{ '{:,.0f}'.format(total_paid) }}</div>
     </div>
     <div class="invoice-stat-card">
       <div class="invoice-stat-label">Saldo pendiente</div>
-      <div class="invoice-stat-value">Q{{ '{:,.0f}'.format(total_balance) }}</div>
+      <div class="invoice-stat-value">{{ currency_prefix(reporting_currency.primary) }}{{ '{:,.0f}'.format(total_balance) }}</div>
     </div>
   </div>
 
@@ -83,8 +84,8 @@
             </div>
           </td>
           <td class="sn-ellipsis" data-label="Cliente">{{ inv.client_name }}</td>
-          <td data-label="Total">Q{{ '{:,.0f}'.format(inv.total) }}</td>
-          <td data-label="Saldo">Q{{ '{:,.0f}'.format(inv.balance) }}</td>
+          <td data-label="Total">{{ money_prefix(inv) }}{{ '{:,.2f}'.format(inv.total) }}</td>
+          <td data-label="Saldo">{{ money_prefix(inv) }}{{ '{:,.2f}'.format(inv.balance) }}</td>
           <td data-label="Estado">
             <span class="sn-chip {{ 'green' if inv.status == 'Pagado' else ('red' if inv.status == 'Late' else 'yellow') }}">{{ inv.status }}</span>
           </td>

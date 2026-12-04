@@ -79,6 +79,11 @@
   .lib-row .lib-name { font-size: 13.5px; font-weight: 600; }
   .lib-row .lib-sub { font-size: 12px; color: var(--doc-ink-soft); }
   .lib-empty { font-size: 12.5px; color: var(--doc-mute); padding: 10px 0; }
+  .flow-quote-currency {
+    display: block; width: min(100%, 260px); min-height: 44px; margin-top: 6px;
+    padding-inline: 10px; border: 1px solid var(--sn-line); border-radius: var(--sn-radius-sm);
+    color: var(--sn-ink); background: var(--sn-surface); font: inherit;
+  }
   .extras-table-row { display: grid; grid-template-columns: 1fr 1fr 110px 32px; gap: 8px; margin-bottom: 8px; align-items: center; }
   @media (max-width: 640px) { .extras-table-row { grid-template-columns: 1fr; } }
   .extras-table-row input { border: 1px solid var(--doc-line); border-radius: 8px; padding: 9px 11px; font-size: 13px; font-family: inherit; width: 100%; }
@@ -137,6 +142,20 @@
       </div>
 
       <div class="doc-section">
+        <label for="quote-currency">Moneda de la cotización</label>
+        <select class="flow-quote-currency" id="quote-currency" onchange="setQuoteCurrency(this)"
+                aria-describedby="quote-currency-hint"
+                {% if options or extras_catalog or quote.precio_total or quote.items %} disabled{% endif %}>
+          {% for code in [workspace_currency.primary, 'USD', quote_currency]|unique %}
+          <option value="{{ code }}"{% if code == quote_currency %} selected{% endif %}>
+            {{ code }}{% if code == workspace_currency.primary %} · Moneda principal{% endif %}
+          </option>
+          {% endfor %}
+        </select>
+        <p class="doc-hint" id="quote-currency-hint" role="status">La moneda se conserva en la factura y en sus pagos. Elige la moneda antes de agregar precios.</p>
+      </div>
+
+      <div class="doc-section">
         <div class="doc-eyebrow">1. Elige tus paquetes</div>
         <p>Agrega hasta tres opciones con un clic. Cada una conserva su precio y todos sus entregables; después puedes editarla.</p>
         {% if saved_packages %}
@@ -151,7 +170,7 @@
           {% for pkg in saved_packages %}
           <button class="quick-package" type="button" data-package-section-name="{{ pkg|package_section }}" data-package-id="{{ pkg.id }}" onclick="addSavedPackage(this.dataset.packageId)" {% if options|length >= 3 or pkg.name in options|map(attribute='name')|list %}disabled{% endif %}>
             <strong>{{ pkg.name }}</strong>
-            <span>Q{{ '{:,.2f}'.format(pkg.price or 0) }} · {{ pkg.category }}</span>
+            <span>{{ money_prefix(pkg) }}{{ '{:,.2f}'.format(pkg.price or 0) }} · {{ pkg.category }}</span>
             <small>{{ pkg.description }}</small>
           </button>
           {% endfor %}
@@ -173,9 +192,9 @@
                 <div class="opt-name">{{ opt.name }}</div>
                 {% if opt.subtitle %}<div class="opt-subtitle">{{ opt.subtitle }}</div>{% endif %}
                 <div class="opt-price">
-                  {% if opt.precio_anterior and opt.precio_anterior|float > (opt.precio_total or 0)|float %}<span class="opt-price-old">Q{{ '{:,.0f}'.format(opt.precio_anterior|float) }}</span>{% endif %}
-                  Q{{ '{:,.2f}'.format(opt.precio_total or 0) }}
-                  {% if opt.precio_base is defined and opt.precio_base is not none and opt.descuento %}<div class="doc-hint">Descuento aplicado: Q{{ '{:,.2f}'.format(opt.descuento) }}</div>{% endif %}
+                  {% if opt.precio_anterior and opt.precio_anterior|float > (opt.precio_total or 0)|float %}<span class="opt-price-old">{{ currency_prefix(quote_currency) }}{{ '{:,.0f}'.format(opt.precio_anterior|float) }}</span>{% endif %}
+                  {{ currency_prefix(quote_currency) }}{{ '{:,.2f}'.format(opt.precio_total or 0) }}
+                  {% if opt.precio_base is defined and opt.precio_base is not none and opt.descuento %}<div class="doc-hint">Descuento aplicado: {{ currency_prefix(quote_currency) }}{{ '{:,.2f}'.format(opt.descuento) }}</div>{% endif %}
                 </div>
                 {% if opt.groups %}
                 <div class="opt-includes">{% for g in opt.groups %}{% if g.title %}{{ g.title }}: {% endif %}{{ g['items']|join(', ') }}{% if not loop.last %}<br>{% endif %}{% endfor %}</div>
@@ -207,7 +226,7 @@
               {% for section in ['Mix', 'Foto', 'Video', 'Extras'] %}
               <optgroup label="{{ section }}">
               {% for pkg in saved_packages if pkg|package_section == section %}
-              <option value="{{ pkg.id }}">{{ pkg.name }} &middot; Q{{ '{:,.0f}'.format(pkg.price or 0) }}</option>
+              <option value="{{ pkg.id }}">{{ pkg.name }} &middot; {{ money_prefix(pkg) }}{{ '{:,.0f}'.format(pkg.price or 0) }}</option>
               {% endfor %}
               </optgroup>
               {% endfor %}
@@ -223,7 +242,7 @@
               <input id="opt-name-input" placeholder="Ej: Paquete Gold">
             </div>
             <div class="opt-field">
-              <label for="opt-price-input">Precio sin descuento (Q) *</label>
+              <label for="opt-price-input">Precio sin descuento ({{ quote_currency }}) *</label>
               <input id="opt-price-input" oninput="previewDiscount()" type="number" min="0" step="0.01">
             </div>
           </div>
@@ -242,7 +261,7 @@
             </div>
           </div>
           <div class="opt-field">
-            <label for="opt-discount-input">Descuento (Q)</label>
+            <label for="opt-discount-input">Descuento ({{ quote_currency }})</label>
             <input id="opt-discount-input" oninput="previewDiscount()" aria-describedby="discount-preview" type="number" min="0" step="0.01" placeholder="0.00">
           </div>
           <p id="discount-preview" class="discount-preview" role="status" aria-live="polite"></p>
@@ -340,7 +359,7 @@
           <select id="extra-package-picker" onchange="addSavedExtra(this.value); this.value = '';">
             <option value="">Selecciona un extra guardado…</option>
             {% for pkg in saved_packages if pkg|package_section == 'Extras' %}
-            <option value="{{ pkg.id }}">{{ pkg.name }} · Q{{ '{:,.0f}'.format(pkg.price or 0) }}</option>
+            <option value="{{ pkg.id }}">{{ pkg.name }} · {{ money_prefix(pkg) }}{{ '{:,.0f}'.format(pkg.price or 0) }}</option>
             {% endfor %}
           </select>
         </div>
@@ -397,6 +416,28 @@
 
 <script>
 var QUOTE_ID = {{ quote.id|tojson }};
+const QUOTE_CURRENCY = {{ quote_currency|tojson }};
+const QUOTE_MONEY_PREFIX = {{ currency_prefix(quote_currency)|tojson }};
+
+async function setQuoteCurrency(select) {
+  select.disabled = true;
+  try {
+    const response = await fetch({{ url_for('api_quote_currency', quote_id=quote.id)|tojson }}, {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({currency: select.value})
+    });
+    if (response.ok) {
+      location.reload();
+      return;
+    }
+    document.getElementById('quote-currency-hint').textContent = (await response.json()).error;
+  } catch (error) {
+    document.getElementById('quote-currency-hint').textContent = 'No se guardó la moneda. Vuelve a intentarlo.';
+  }
+  select.value = QUOTE_CURRENCY;
+  select.disabled = false;
+}
+
 var SAVED_PACKAGES = {{ saved_packages|tojson }};
 var CURRENT_OPTIONS = {{ options|tojson }};
 var savingOption = false;
@@ -422,7 +463,8 @@ function addSavedPackage(id) {
   if (savingOption || CURRENT_OPTIONS.length >= 3) return;
   openOptionForm();
   fillFromSavedPackage(id);
-  saveOption();
+  if (document.getElementById('opt-price-input').value) saveOption();
+  else document.getElementById('opt-price-input').focus();
 }
 
 var PACKAGE_GROUPS = Array.from(document.querySelectorAll('#opt-package-picker optgroup')).map(function(group) { return group.cloneNode(true); });
@@ -441,7 +483,7 @@ function fillFromSavedPackage(pkgId) {
   var pkg = SAVED_PACKAGES.find(function(p) { return p.id === pkgId; });
   if (!pkg) return;
   document.getElementById('opt-name-input').value = pkg.name || '';
-  document.getElementById('opt-price-input').value = pkg.price || '';
+  document.getElementById('opt-price-input').value = QUOTE_CURRENCY === pkg.currency ? (pkg.price || '') : '';
   document.getElementById('opt-description-input').value = pkg.description || '';
   document.getElementById('opt-hours-input').value = pkg.duration_hours || '';
   document.getElementById('opt-discount-input').value = '';
@@ -618,7 +660,7 @@ function previewDiscount() {
   var discount = Number(document.getElementById('opt-discount-input').value);
   var valid = Number.isFinite(price) && Number.isFinite(discount) && price > 0 && discount >= 0 && discount < price;
   document.getElementById('discount-preview').textContent = valid
-    ? 'Total para el cliente: Q' + (Math.round((price - discount) * 100) / 100).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2})
+    ? 'Total para el cliente: ' + QUOTE_MONEY_PREFIX + (Math.round((price - discount) * 100) / 100).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2})
     : 'Ingresa un precio mayor a cero y un descuento menor al precio.';
   document.getElementById('opt-discount-input').setCustomValidity(valid ? '' : 'Revisa el precio y el descuento.');
   return valid;
@@ -638,6 +680,7 @@ function saveOption() {
       id: document.getElementById('opt-id-input').value || undefined,
       name: name,
       precio_base: price,
+      currency: QUOTE_CURRENCY,
       subtitle: document.getElementById('opt-subtitle-input').value,
       label: document.getElementById('opt-label-input').value,
       horas: document.getElementById('opt-hours-input').value || null,
@@ -709,7 +752,7 @@ var EXTRAS_CATALOG = {{ extras_catalog|tojson }};
 
 function addSavedExtra(id) {
   var pkg = SAVED_PACKAGES.find(function(item) { return item.id === id; });
-  if (pkg) addExtraRow(pkg);
+  if (pkg) addExtraRow(QUOTE_CURRENCY === pkg.currency ? pkg : {...pkg, price: ''});
 }
 
 function addExtraRow(extra) {
@@ -718,7 +761,7 @@ function addExtraRow(extra) {
   row.innerHTML =
     '<input class="extra-name-input" placeholder="Nombre (ej: Dron)" value="' + _escHtml(extra && extra.name) + '">' +
     '<input class="extra-desc-input" placeholder="Descripcion (opcional)" value="' + _escHtml(extra && extra.description) + '">' +
-    '<input class="extra-price-input" type="number" min="0" step="0.01" placeholder="Precio Q" value="' + _escHtml(extra && extra.price != null ? extra.price : '') + '">' +
+    '<input class="extra-price-input" type="number" min="0" step="0.01" placeholder="Precio ' + QUOTE_CURRENCY + '" value="' + _escHtml(extra && extra.price != null ? extra.price : '') + '">' +
     '<button type="button" class="extras-remove-btn" onclick="this.closest(\'.extras-table-row\').remove()" title="Quitar">&times;</button>';
   document.getElementById('extras-list').appendChild(row);
 }
@@ -739,7 +782,7 @@ function saveExtras() {
   fetch('/api/quotes/' + QUOTE_ID + '/extras', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ extras: extras })
+    body: JSON.stringify({ extras: extras, currency: QUOTE_CURRENCY })
   })
     .then(function(r) { return r.json(); })
     .then(function(data) {

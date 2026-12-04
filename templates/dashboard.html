@@ -777,15 +777,16 @@
 
   </div>
 
+  {% include "_reporting_currency_note.html" %}
   <div class="dashboard-panel-intro" data-mobile-order="2" style="margin-top:24px;">
     <div class="dashboard-intro-stat">
       <div class="dashboard-intro-stat-label">Cobrado · {{ current_year }}</div>
-      <div class="dashboard-intro-stat-value">Q{{ '{:,.2f}'.format(total_paid) }}</div>
+      <div class="dashboard-intro-stat-value">{{ currency_prefix(reporting_currency.primary) }}{{ '{:,.2f}'.format(total_paid) }}</div>
       <div class="dashboard-intro-stat-meta">Pagos confirmados por fecha de cobro en {{ current_year }}.</div>
     </div>
     <div class="dashboard-intro-stat">
       <div class="dashboard-intro-stat-label">Saldo pendiente · {{ current_year }}</div>
-      <div class="dashboard-intro-stat-value">Q{{ '{:,.2f}'.format(total_unpaid) }}</div>
+      <div class="dashboard-intro-stat-value">{{ currency_prefix(reporting_currency.primary) }}{{ '{:,.2f}'.format(total_unpaid) }}</div>
       <div class="dashboard-intro-stat-meta">Cuotas con vencimiento en {{ current_year }}, incluidos los pagos atrasados.</div>
     </div>
   </div>
@@ -897,7 +898,7 @@
         <div class="dashboard-donut-legend-row">
           <span class="dashboard-donut-dot" style="background:{{ seg.color }};"></span>
           <span class="dashboard-donut-legend-label">{{ seg.label }}</span>
-          <span class="dashboard-donut-legend-value">Q{{ '{:,.2f}'.format(seg.amount) }} <span class="dashboard-donut-legend-pct">({{ (seg.pct * 100)|round|int }}%)</span></span>
+          <span class="dashboard-donut-legend-value">{{ currency_prefix(reporting_currency.primary) }}{{ '{:,.2f}'.format(seg.amount) }} <span class="dashboard-donut-legend-pct">({{ (seg.pct * 100)|round|int }}%)</span></span>
         </div>
         {% endfor %}
       </div>
@@ -1014,7 +1015,7 @@ var dashboardRange = 'ytd';
 var dashboardMetric = 'revenue';
 
 function money(value) {
-  return 'Q' + Number(value || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return {{ currency_prefix(reporting_currency.primary)|tojson }} + Number(value || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
 function metricLabel(metric) {
@@ -1135,7 +1136,7 @@ function compactAxis(format) {
     var n = Number(value) || 0;
     if (Math.abs(n) >= 1000) {
       var k = n / 1000;
-      return 'Q' + (k >= 10 ? Math.round(k) : k.toFixed(1).replace(/\.0$/, '')) + 'K';
+      return {{ currency_prefix(reporting_currency.primary)|tojson }} + (k >= 10 ? Math.round(k) : k.toFixed(1).replace(/\.0$/, '')) + 'K';
     }
     return format(n);
   };

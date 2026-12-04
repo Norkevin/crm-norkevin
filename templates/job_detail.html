@@ -182,28 +182,28 @@
               <div class="sn-list-title">Por definir</div>
               <div class="sn-list-meta">Sin cotización aceptada</div>
               {% else %}
-              <div class="sn-list-title">Q{{ '{:,.2f}'.format(pagos_resumen.total) }}</div>
+              <div class="sn-list-title">{{ money_prefix(job) }}{{ '{:,.2f}'.format(pagos_resumen.total) }}</div>
               {% endif %}
             </div>
             <div style="min-width:120px;">
               <div class="sn-list-meta">Pagado</div>
-              <div class="sn-list-title" style="color:var(--sn-accent-text);">Q{{ '{:,.2f}'.format(pagos_resumen.pagado) }}</div>
+              <div class="sn-list-title" style="color:var(--sn-accent-text);">{{ money_prefix(job) }}{{ '{:,.2f}'.format(pagos_resumen.pagado) }}</div>
             </div>
             <div style="min-width:120px;">
               <div class="sn-list-meta">Pendiente</div>
-              <div class="sn-list-title">Q{{ '{:,.2f}'.format(pagos_resumen.pendiente) }}</div>
+              <div class="sn-list-title">{{ money_prefix(job) }}{{ '{:,.2f}'.format(pagos_resumen.pendiente) }}</div>
             </div>
             {% if pagos_resumen.condonado %}
             <div style="min-width:120px;">
               <div class="sn-list-meta">Condonado en Studio Ninja</div>
-              <div class="sn-list-title">Q{{ '{:,.2f}'.format(pagos_resumen.condonado) }}</div>
+              <div class="sn-list-title">{{ money_prefix(job) }}{{ '{:,.2f}'.format(pagos_resumen.condonado) }}</div>
             </div>
             {% endif %}
             <div style="min-width:150px;">
               <div class="sn-list-meta">Proximo pago</div>
               <div class="sn-list-title">
                 {% if pagos_resumen.proximo_pago_fecha %}
-                  Q{{ '{:,.2f}'.format(pagos_resumen.proximo_pago_monto) }}
+                  {{ money_prefix(job) }}{{ '{:,.2f}'.format(pagos_resumen.proximo_pago_monto) }}
                   <span class="sn-list-meta">{{ pagos_resumen.proximo_pago_fecha|fecha_legible }}</span>
                 {% elif pagos_resumen.condonado and pagos_resumen.esta_pagado %}Sin saldo pendiente{% elif pagos_resumen.esta_pagado %}Pagado por completo{% else %}-{% endif %}
               </div>
@@ -223,7 +223,7 @@
           {# Se MUESTRA, no se corrige: puede ser un descuento legitimo. #}
           <div class="sn-chip orange" style="margin-top:14px;display:inline-block;">
             Descuadre: lo cotizado y la suma de cuotas difieren en
-            Q{{ '{:,.2f}'.format(pagos_resumen.descuadre_cotizado_vs_cuotas|abs) }}
+            {{ money_prefix(job) }}{{ '{:,.2f}'.format(pagos_resumen.descuadre_cotizado_vs_cuotas|abs) }}
           </div>
           <div class="sn-list-meta" style="margin-top:4px;font-size:11px;">
             No se corrige solo. Puede ser un descuento acordado o un error de captura: revisalo tu.
@@ -234,7 +234,7 @@
           <hr style="margin:14px 0;border:none;border-top:1px solid var(--sn-line);">
           <div class="sn-list-meta">
             Calendario activo: <strong>{{ schedule_activo.cuotas }} cuota{{ 's' if schedule_activo.cuotas > 1 }}</strong>
-            por Q{{ '{:,.2f}'.format(schedule_activo.total_plan) }}
+            por {{ money_prefix(job) }}{{ '{:,.2f}'.format(schedule_activo.total_plan) }}
             {% if schedule_activo.origin %}<span style="opacity:.7;">(cotizacion {{ schedule_activo.origin }})</span>{% endif %}
           </div>
           {% if schedule_activo.avisos %}
@@ -287,9 +287,9 @@
                 <div class="sn-list-meta">{{ g.payments|length }} pago{{ 's' if g.payments|length != 1 else '' }} asociado{{ 's' if g.payments|length != 1 else '' }}</div>
               </div>
               <div style="text-align:right;">
-                <div class="sn-money">Q{{ '{:,.2f}'.format(g.total or 0) }}</div>
+                <div class="sn-money">{{ money_prefix(g) }}{{ '{:,.2f}'.format(g.total or 0) }}</div>
                 <span class="sn-chip {% if g.balance <= 0 %}green{% elif g.status == 'Late' %}red{% else %}gray{% endif %}">
-                  {% if g.balance <= 0 %}Pagado{% else %}Balance Q{{ '{:,.2f}'.format(g.balance) }}{% endif %}
+                  {% if g.balance <= 0 %}Pagado{% else %}Balance {{ money_prefix(g) }}{{ '{:,.2f}'.format(g.balance) }}{% endif %}
                 </span>
               </div>
             </div>
@@ -302,11 +302,11 @@
                   {% if p.paid_date_display_es %}<div class="sn-list-meta">Pagado {{ p.paid_date_display_es }}</div>{% endif %}
                 </div>
                 <div style="text-align:right;">
-                  <span class="sn-money">Q{{ '{:,.2f}'.format(p.get('amount') or 0) }}</span>
+                  <span class="sn-money">{{ money_prefix(p) }}{{ '{:,.2f}'.format(p.get('amount') or 0) }}</span>
                   {% if p.status != 'Pagado' and p.original_amount and p.amount is not none and p.amount|float < p.original_amount|float %}
                   <div class="sn-list-meta" style="margin-top:2px;">
-                    de Q{{ '{:,.2f}'.format(p.original_amount|float) }}
-                    {% if p.paid_amount %}(abonado Q{{ '{:,.2f}'.format(p.paid_amount|float) }}){% endif %}
+                    de {{ money_prefix(p) }}{{ '{:,.2f}'.format(p.original_amount|float) }}
+                    {% if p.paid_amount %}(abonado {{ money_prefix(p) }}{{ '{:,.2f}'.format(p.paid_amount|float) }}){% endif %}
                   </div>
                   {% endif %}
                   {% if p.status == 'Pagado' %}
@@ -362,7 +362,7 @@
                 <div class="sn-list-meta">{{ {'pending':('Pendiente de envío' if workflow_auto_mail else 'Pendiente de aprobación'), 'failed':'Falló el envío', 'blocked':'Envío bloqueado', 'discarded':'Correo descartado'}.get(q.delivery_status) or ('Enviado el ' ~ (q.sent_at|fecha_es) if q.sent_at else 'Preparado · sin envío confirmado') }}</div>
                 <div class="sn-list-meta">{{ q.status or 'Draft' }}</div>
               </div>
-              <div class="sn-money">Q{{ '{:,.2f}'.format(q.get('precio_total') or 0) }}</div>
+              <div class="sn-money">{{ money_prefix(q) }}{{ '{:,.2f}'.format(q.get('precio_total') or 0) }}</div>
             </div>
             <div class="sn-list-actions">
               <a class="sn-btn sn-btn-sm" href="/quotes/{{ q.id }}" target="_blank">Ver</a>

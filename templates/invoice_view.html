@@ -129,7 +129,7 @@
     </div>
     <div class="sn-actions">
       <div style="text-align:right;min-width:160px;">
-        <div class="sn-money" style="font-size:24px;">Q{{ '{:,.2f}'.format(total) }}</div>
+        <div class="sn-money" style="font-size:24px;">{{ money_prefix(invoice) }}{{ '{:,.2f}'.format(total) }}</div>
         <div class="sn-list-meta">Total</div>
       </div>
     </div>
@@ -218,7 +218,7 @@
             {% if row.relative_due %}<div class="sn-list-meta">{{ row.relative_due }}</div>{% endif %}
           </td>
           <td data-label="Último movimiento">{{ row.last_action_display or '-' }}</td>
-          <td data-label="Monto" style="text-align:right;"><span class="sn-money">Q{{ '{:,.2f}'.format(row.amount or 0) }}</span></td>
+          <td data-label="Monto" style="text-align:right;"><span class="sn-money">{{ money_prefix(row) }}{{ '{:,.2f}'.format(row.amount or 0) }}</span></td>
           <td class="stack-actions" style="text-align:right;">
             <div style="display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;">
             {% if row.can_send_receipt %}
@@ -248,9 +248,9 @@
   </div>
 
   <div class="invoice-total-panel" style="margin-top:28px;">
-    <div class="invoice-total-line"><span>Subtotal</span><span>Q{{ '{:,.2f}'.format(total) }}</span></div>
-    <div class="invoice-total-line"><span>Pagado</span><span>Q{{ '{:,.2f}'.format(paid) }}</span></div>
-    <div class="invoice-total-line total"><span>Saldo pendiente</span><span>Q{{ '{:,.2f}'.format(balance) }}</span></div>
+    <div class="invoice-total-line"><span>Subtotal</span><span>{{ money_prefix(invoice) }}{{ '{:,.2f}'.format(total) }}</span></div>
+    <div class="invoice-total-line"><span>Pagado</span><span>{{ money_prefix(invoice) }}{{ '{:,.2f}'.format(paid) }}</span></div>
+    <div class="invoice-total-line total"><span>Saldo pendiente</span><span>{{ money_prefix(invoice) }}{{ '{:,.2f}'.format(balance) }}</span></div>
   </div>
 
   <div class="invoice-doc-card" style="margin-top:34px;">
@@ -287,7 +287,7 @@
           {% if quote and quote.get('items') %}
             <div class="sn-muted" style="margin-top:10px;">
               {% for item in quote.get('items') %}
-                <div>{{ item.name }} · Q{{ '{:,.2f}'.format(item.price or 0) }}</div>
+                <div>{{ item.name }} · {{ money_prefix(invoice) }}{{ '{:,.2f}'.format(item.price or 0) }}</div>
               {% endfor %}
             </div>
           {% elif source_items %}

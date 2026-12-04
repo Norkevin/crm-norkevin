@@ -138,7 +138,7 @@
                     <div class="sn-list-title">{{ q.paquete_nombre or q.id }}</div>
                     <div class="sn-list-meta">{{ q.created|fecha_legible or '' }} · {{ q.status or 'Draft' }}</div>
                   </div>
-                  <div class="sn-money">Q{{ '{:,.2f}'.format(q.precio_total or 0) }}</div>
+                  <div class="sn-money">{{ money_prefix(q) }}{{ '{:,.2f}'.format(q.precio_total or 0) }}</div>
                 </div>
                 <div class="sn-list-actions">
                   <a class="sn-btn sn-btn-sm" href="/quotes/{{ q.id }}">Ver</a>
@@ -172,7 +172,7 @@
                     <div class="sn-list-title">{{ p.invoice_id or p.id }}</div>
                     <div class="sn-list-meta">{{ p.due_date|fecha_legible or 'Sin fecha de vencimiento' }} · {{ p.status or 'Pendiente' }}</div>
                   </div>
-                  <div class="sn-money">Q{{ '{:,.2f}'.format(p.amount or 0) }}</div>
+                  <div class="sn-money">{{ money_prefix(p) }}{{ '{:,.2f}'.format(p.amount or 0) }}</div>
                 </div>
                 <div class="sn-list-actions">
                   <button class="sn-btn sn-btn-sm" type="button" onclick="sendPayment('{{ p.id }}')">Enviar</button>

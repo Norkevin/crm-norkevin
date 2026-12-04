@@ -22,11 +22,13 @@
       <input id="phone" type="tel" name="phone" autocomplete="tel" value="{{ company.phone or '' }}">
     </div>
     <div class="flow-account-field">
-      <label for="currency">Moneda para propuestas y pagos</label>
-      <select id="currency" name="currency">
-        <option value="GTQ" {{ 'selected' if (company.currency or tenant.currency) == 'GTQ' }}>Quetzales (GTQ)</option>
-        <option value="USD" {{ 'selected' if (company.currency or tenant.currency) == 'USD' }}>Dólares (USD)</option>
+      <label for="currency">Moneda principal</label>
+      <select id="currency" name="currency" aria-describedby="currency-note">
+        {% for code, name in currency_options().items() %}
+        <option value="{{ code }}"{% if (company.currency or tenant.currency or 'GTQ') == code %} selected{% endif %}>{{ code }} · {{ name }}</option>
+        {% endfor %}
       </select>
+      <span id="currency-note" class="flow-account-note">También puedes cotizar en dólares (USD).</span>
     </div>
     <button class="login-btn flow-account-primary" type="submit">Guardar y continuar</button>
   </form>

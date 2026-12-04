@@ -59,6 +59,7 @@ def _connect():
             pending_plan TEXT,
             pending_interval TEXT,
             checkout_attempt TEXT,
+            pending_discount_code TEXT,
             checkout_id TEXT,
             subscription_id TEXT UNIQUE,
             defaults_seeded INTEGER NOT NULL DEFAULT 0,
@@ -70,6 +71,7 @@ def _connect():
         'billing_interval': "TEXT NOT NULL DEFAULT 'month'",
         'pending_interval': 'TEXT',
         'checkout_attempt': 'TEXT',
+        'pending_discount_code': 'TEXT',
     }
     columns = {row['name'] for row in connection.execute('PRAGMA table_info(flow_accounts)')}
     if billing_columns.keys() - columns:
@@ -219,17 +221,19 @@ def ensure_account_defaults(tenant_id, company_name, email, *, new_account=True)
         store.upsert_many('email_templates', [template for template in templates if template['id'] not in existing])
 
 
-def reserve_checkout_plan(tenant_id, plan, interval):
+def reserve_checkout_plan(tenant_id, plan, interval, discount_code=None):
     with contextlib.closing(_connect()) as connection:
         return _account(connection.execute('''
             UPDATE flow_accounts
             SET checkout_attempt = CASE WHEN pending_plan IS NULL THEN ? ELSE checkout_attempt END,
-                pending_plan = ?, pending_interval = ?, updated_at = ?
+                pending_plan = ?, pending_interval = ?, pending_discount_code = ?, updated_at = ?
             WHERE tenant_id = ? AND status = 'trialing' AND plan = ?
                 AND subscription_id IS NULL
-                AND (pending_plan IS NULL OR (pending_plan = ? AND COALESCE(pending_interval, 'month') = ?))
+                AND (pending_plan IS NULL OR (pending_plan = ? AND COALESCE(pending_interval, 'month') = ?
+                    AND pending_discount_code IS ?))
             RETURNING *
-        ''', (uuid.uuid4().hex, plan, interval, _now().isoformat(), tenant_id, plan, plan, interval)).fetchone())
+        ''', (uuid.uuid4().hex, plan, interval, discount_code, _now().isoformat(),
+              tenant_id, plan, plan, interval, discount_code)).fetchone())
 
 
 def set_pending_checkout(tenant_id, attempt, checkout_id):
@@ -248,7 +252,7 @@ def release_checkout(tenant_id, attempt, checkout_id):
     with contextlib.closing(_connect()) as connection:
         result = connection.execute('''
             UPDATE flow_accounts
-            SET pending_plan = NULL, pending_interval = NULL, checkout_attempt = NULL,
+            SET pending_plan = NULL, pending_interval = NULL, pending_discount_code = NULL, checkout_attempt = NULL,
                 checkout_id = NULL, updated_at = ?
             WHERE tenant_id = ? AND status = 'trialing' AND pending_plan IS NOT NULL
                 AND checkout_attempt IS ? AND checkout_id IS ? AND subscription_id IS NULL
@@ -298,6 +302,7 @@ def apply_webhook(event_id, event_type, subscription_id, *, checkout_id=None):
                 UPDATE flow_accounts
                 SET plan = pending_plan, billing_interval = COALESCE(pending_interval, 'month'),
                     status = 'active', subscription_id = ?, pending_plan = NULL, pending_interval = NULL,
+                    pending_discount_code = NULL,
                     checkout_attempt = NULL, checkout_id = NULL, updated_at = ?
                 WHERE checkout_id = ? AND pending_plan IS NOT NULL AND status = 'trialing'
             ''', (subscription_id, now, checkout_id))

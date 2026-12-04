@@ -187,7 +187,7 @@ def flow_billing_ready():
 
 
 def create_flow_subscription_checkout(*, tenant_id, email, plan, success_url, cancel_url,
-                                      interval='month', attempt=None):
+                                      interval='month', attempt=None, discount_code=None):
     """Create a hosted Flow subscription using the platform account."""
     from .saas import BILLING_INTERVALS, PLANS, plan_price_cents
 
@@ -211,6 +211,8 @@ def create_flow_subscription_checkout(*, tenant_id, email, plan, success_url, ca
         'success_url': success_url,
         'cancel_url': cancel_url,
     }
+    if discount_code:
+        payload['discount_code'] = discount_code
     # Keeps the older monthly reservation resumable and isolates each new attempt.
     order = f'flow-subscription:{tenant_id}:{plan}'
     if attempt:
@@ -233,8 +235,20 @@ def create_flow_subscription_checkout(*, tenant_id, email, plan, success_url, ca
             result = json.loads(response.read().decode('utf-8'))
         if not flow_checkout_url(result) or not result.get('id'):
             return {'ok': False, 'error': 'Recurrente no devolvió un checkout válido.'}
+        if discount_code:
+            price = plan_price_cents(plan, interval)
+            if not _flow_checkout_discount(result, price, discount_code):
+                confirmed = get_flow_checkout(result['id'])
+                if confirmed is None:
+                    return {'ok': False, 'error': 'No se pudo verificar el descuento. Puedes reintentar.'}
+                if not _flow_checkout_discount(confirmed, price, discount_code):
+                    return {'ok': False, 'rejected': True,
+                            'error': 'Recurrente no aplicó el código. Revísalo o déjalo vacío para continuar.'}
         return {'ok': True, 'checkout_id': result['id'], 'checkout_url': result['checkout_url']}
     except HTTPError as exc:
+        if discount_code and exc.code in (400, 422):
+            return {'ok': False, 'rejected': True,
+                    'error': 'No se pudo aplicar el código. Revisa que esté vigente o déjalo vacío.'}
         return {'ok': False, 'rejected': exc.code in (400, 422),
                 'error': f'Recurrente rechazó el checkout (HTTP {exc.code}).'}
     except (URLError, TimeoutError, ValueError, TypeError, KeyError) as exc:
@@ -303,11 +317,26 @@ def flow_checkout_closed(checkout):
                 and checkout.get('total_in_cents') == 0))
 
 
+def _flow_checkout_discount(checkout, price_cents, code=None):
+    discount = checkout.get('discount')
+    if not isinstance(discount, dict):
+        return False
+    coupon = discount.get('coupon')
+    amount = discount.get('amount_in_cents')
+    return (isinstance(coupon, dict) and isinstance(coupon.get('name'), str)
+            and (not code or coupon['name'].upper() == code)
+            and type(amount) is int and 0 < amount < price_cents
+            and checkout.get('currency') == 'USD'
+            and checkout.get('subtotal_in_cents') == price_cents
+            and checkout.get('total_in_cents') == price_cents - amount)
+
+
 def get_flow_checkout_subscription(checkout_id, price_cents):
     """Confirm the initial payment with the platform account before unlocking Flow."""
     checkout = get_flow_checkout(checkout_id) or {}
-    if (checkout.get('status') != 'paid' or checkout.get('total_in_cents') != price_cents
-            or checkout.get('currency') != 'USD'):
+    if checkout.get('status') != 'paid' or checkout.get('currency') != 'USD':
+        return None
+    if checkout.get('total_in_cents') != price_cents and not _flow_checkout_discount(checkout, price_cents):
         return None
     payment = checkout.get('payment') or {}
     paymentable = payment.get('paymentable') if isinstance(payment, dict) else None
@@ -327,8 +356,10 @@ def create_checkout(*, name: str, amount_in_cents: int, currency: str = 'GTQ',
     if not secret_key:
         return {'ok': False, 'error': 'Recurrente no esta conectado para esta cuenta. Conectalo en Settings.'}
 
-    if currency not in ('GTQ', 'USD') or type(amount_in_cents) is not int:
-        return {'ok': False, 'error': 'Revisa la moneda y el monto en centavos antes de generar el pago.'}
+    if currency not in ('GTQ', 'USD'):
+        return {'ok': False, 'error': 'Recurrente cobra en GTQ y USD. Registra este pago en Flow por el medio que acuerdes con el cliente.'}
+    if type(amount_in_cents) is not int:
+        return {'ok': False, 'error': 'Revisa el monto en centavos antes de generar el pago.'}
     min_cents = 500 if currency == 'GTQ' else 100
     if amount_in_cents < min_cents:
         return {'ok': False, 'error': f'El monto minimo para {currency} es {min_cents} centavos'}

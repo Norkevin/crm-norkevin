@@ -138,20 +138,21 @@
     </div>
   </div>
 
+  {% include "_reporting_currency_note.html" %}
   <div class="payment-stats">
     <div class="payment-stat-card collected">
       <div class="payment-stat-label">Cobrado · {{ selected_year or 'Histórico' }}</div>
-      <div class="payment-stat-value">Q{{ '{:,.2f}'.format(total_paid) }}</div>
+      <div class="payment-stat-value">{{ currency_prefix(reporting_currency.primary) }}{{ '{:,.2f}'.format(total_paid) }}</div>
       <div class="payment-stat-meta">{{ annual_finances.paid_count }} cuotas cobradas · por fecha de pago</div>
     </div>
     <div class="payment-stat-card">
       <div class="payment-stat-label">Saldo pendiente · {{ selected_year or 'Histórico' }}</div>
-      <div class="payment-stat-value">Q{{ '{:,.2f}'.format(total_due) }}</div>
+      <div class="payment-stat-value">{{ currency_prefix(reporting_currency.primary) }}{{ '{:,.2f}'.format(total_due) }}</div>
       <div class="payment-stat-meta">{{ annual_finances.due_count }} cuotas abiertas · incluye vencidos</div>
     </div>
     <div class="payment-stat-card overdue">
       <div class="payment-stat-label">Vencido · {{ selected_year or 'Histórico' }}</div>
-      <div class="payment-stat-value">Q{{ '{:,.2f}'.format(total_late) }}</div>
+      <div class="payment-stat-value">{{ currency_prefix(reporting_currency.primary) }}{{ '{:,.2f}'.format(total_late) }}</div>
       <div class="payment-stat-meta">Pendientes cuya fecha de vencimiento ya pasó</div>
     </div>
   </div>
@@ -224,9 +225,9 @@
             </div>
           </td>
           <td data-label="Monto" style="text-align:right;">
-            <span class="sn-money sn-payment-amount">Q{{ '{:,.2f}'.format(p.amount) }}</span>
+            <span class="sn-money sn-payment-amount">{{ money_prefix(p) }}{{ '{:,.2f}'.format(p.amount) }}</span>
             {% if p.status != 'Pagado' and p.original_amount and p.amount is not none and p.amount|float < p.original_amount|float %}
-            <div class="sn-muted" style="font-size:11px;">de Q{{ '{:,.2f}'.format(p.original_amount|float) }}</div>
+            <div class="sn-muted" style="font-size:11px;">de {{ money_prefix(p) }}{{ '{:,.2f}'.format(p.original_amount|float) }}</div>
             {% endif %}
           </td>
           <td class="stack-actions" style="text-align:right;" onclick="event.stopPropagation()">

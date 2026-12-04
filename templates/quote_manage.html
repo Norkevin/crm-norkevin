@@ -8,7 +8,7 @@
     <a class="sn-btn" href="{{ '/jobs/' ~ job.id if job else '/quotes' }}">Volver</a>
   </div>
   <div class="sn-card"><div class="sn-card-body">
-    <p style="font-size:24px;font-weight:600;">Q{{ '{:,.2f}'.format(quote.precio_total or 0) }}</p>
+    <p style="font-size:24px;font-weight:600;">{{ money_prefix(quote) }}{{ '{:,.2f}'.format(quote.precio_total or 0) }}</p>
     {% if blocker and not quote.archived_at %}<p role="status" class="sn-muted">{{ blocker }}</p>{% endif %}
     {% if quote.archived_at %}
       <p>Esta cotización está en la papelera. Sus cuotas pendientes y su historial se conservan, pero ya no cuentan como cobros activos.</p>

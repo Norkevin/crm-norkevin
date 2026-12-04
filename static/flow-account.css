@@ -254,3 +254,16 @@ label.flow-account-option:hover {
     padding: 24px 20px;
   }
 }
+
+.flow-account-discount {
+  margin-bottom: 14px;
+}
+
+.flow-account-discount label .flow-account-note {
+  display: inline;
+  font-weight: 400;
+}
+
+.flow-account-discount input {
+  margin-block: 6px;
+}

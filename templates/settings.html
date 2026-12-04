@@ -280,8 +280,18 @@
         <input class="form-input" id="company-phone" value="{{ company.phone or '' }}">
       </div>
       <div class="form-group">
-        <label class="form-label">Currency</label>
-        <input class="form-input" id="company-currency" value="{{ company.currency or 'GTQ' }}">
+        <label class="form-label" for="company-currency">Moneda principal</label>
+        <select class="form-input" id="company-currency" onchange="updateUsdRate()">
+        {% for code, name in currency_options().items() %}
+          <option value="{{ code }}"{% if (company.currency or 'GTQ') == code %} selected{% endif %}>{{ code }} · {{ name }}</option>
+        {% endfor %}
+        </select>
+      </div>
+      <div class="form-group" id="company-usd-rate-group">
+        <label class="form-label" for="company-usd-rate">Tipo de cambio para el resumen</label>
+        <input class="form-input" id="company-usd-rate" type="number" min="0.00000001" max="1000000000"
+               step="any" inputmode="decimal" aria-describedby="company-usd-rate-note">
+        <p class="sn-muted text-xs" id="company-usd-rate-note"></p>
       </div>
       <div class="form-group">
         <label class="form-label">Datos de transferencia bancaria <span class="sn-muted" style="font-weight:400;">(se incluyen en los recordatorios de pago)</span></label>
@@ -299,6 +309,15 @@
 function openEditCompanyModal() {
   document.getElementById('edit-company-modal').classList.add('open');
 }
+const companyUsdRates = {{ (company.usd_rates or {})|tojson }};
+function updateUsdRate() {
+  const currency = document.getElementById('company-currency').value;
+  document.getElementById('company-usd-rate-group').hidden = currency === 'USD';
+  document.getElementById('company-usd-rate').value = companyUsdRates[currency] || '';
+  document.getElementById('company-usd-rate-note').textContent =
+    'Escribe cuántos ' + currency + ' equivalen a US$1. Se usa para estimar los totales del negocio.';
+}
+updateUsdRate();
 function submitEditCompany(event) {
   event.preventDefault();
   apiPost('/api/settings/company', {
@@ -306,6 +325,7 @@ function submitEditCompany(event) {
     email: document.getElementById('company-email').value,
     phone: document.getElementById('company-phone').value,
     currency: document.getElementById('company-currency').value,
+    usd_rate: document.getElementById('company-usd-rate').value,
     bank_info: document.getElementById('company-bank-info').value
   })
     .then(function() {

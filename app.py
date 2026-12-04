@@ -30,7 +30,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__)))
 from src.workflow import WorkflowEngine, LEAD_WORKFLOW, PRODUCTION_WORKFLOW
 from src.workflow.models import StepStatus, WorkflowStatus, TriggerType
 from src.storage import store, log_security_event, TenantMismatchError, _lock_for_path
-from src import saas
+from src import currencies, saas
 from src import public_links, public_tokens, quote_numbering
 from src.contract_templates import STANDARD_CLAUSES, contract_is_signed, validated_clauses
 from src.travel import TravelService, public_venue_catalog
@@ -456,7 +456,7 @@ def _payment_reporting_day(payment):
     return _parse_iso_day(value)
 
 
-def _payment_financial_summary(payments, today, year=None):
+def _payment_financial_summary(payments, today, year=None, *, workspace=None):
     """Read-only annual or historical totals. Never infer cash dates from invoice dates."""
     result = dict(paid=0, pending=0, late=0, due=0, count=0, paid_count=0, due_count=0,
                   undated_paid=0, undated_due=0)
@@ -465,9 +465,11 @@ def _payment_financial_summary(payments, today, year=None):
         if status not in ('Pagado', 'Pendiente', 'Late'):
             continue
         day = _payment_reporting_day(payment)
-        amount = coerce_amount(payment.get('amount'))
         if year is not None and (not day or day.year != year):
             continue
+        amount = coerce_amount(payment.get('amount'))
+        if workspace:
+            amount = workspace.converted(workspace.record(payment), amount)
         result['count'] += 1
         if status == 'Pagado':
             result['paid'] += amount
@@ -528,6 +530,8 @@ def upsert_job(job):
     tenant_id = job.get('tenant_id') or get_current_tenant_id()
     tenant = store.get('tenants', tenant_id) if tenant_id else None
     with _lock_for_path(store._path('jobs')):
+        if not job.get('currency') and store.get('jobs', job['id']) is None:
+            job['currency'] = _workspace_currency(tenant_id).primary
         if tenant and tenant.get('saas_managed'):
             ensure_job_capacity(tenant_id, job=job)
         return store.upsert('jobs', job)
@@ -1823,6 +1827,8 @@ def _ensure_job_for_lead(lead, client_id, quote=None, status='Confirmado'):
     existing = _find_job_for_lead(lead)
 
     if existing:
+        if quote:
+            _check_quote_job_currency(quote, existing)
         changed = False
         for key, value in {
             'client_id': client_id,
@@ -1834,6 +1840,7 @@ def _ensure_job_for_lead(lead, client_id, quote=None, status='Confirmado'):
                 changed = True
         if quote and not existing.get('accepted_quote_id'):
             existing['accepted_quote_id'] = quote.get('id')
+            existing['currency'] = _currency_for(quote, tenant_id)
             existing['price_total'] = float(quote.get('precio_total') or 0)
             existing['plan_pago'] = max(int(quote.get('plan_pago') or 1), 1)
             existing['cuota_monto'] = round(existing['price_total'] / existing['plan_pago'], 2)
@@ -1873,6 +1880,7 @@ def _ensure_job_for_lead(lead, client_id, quote=None, status='Confirmado'):
         'lead_id': lead.get('id'),
         'accepted_quote_id': (quote or {}).get('id'),
         'price_total': price_total,
+        'currency': _currency_for(quote, tenant_id) if quote else _workspace_currency(tenant_id).primary,
         'price_paid': 0,
         'plan_pago': plan_pago,
         'cuota_monto': cuota_monto,
@@ -1982,6 +1990,7 @@ def _ensure_payments_for_quote(quote, client_id, job_id, tenant_id=None):
             'client_id': client_id,
             'job_id': job_id,
             'quote_id': quote.get('id'),
+            'currency': _currency_for(quote, tenant_id),
             'concepto': f'Cotizacion {quote.get("paquete_nombre", "")} - Pago {i} de {plan_pago}',
             'amount': amount,
             'original_amount': amount,
@@ -2010,6 +2019,17 @@ def _ensure_payments_for_quote(quote, client_id, job_id, tenant_id=None):
     return invoice_ids, True
 
 
+def _check_quote_job_currency(quote, job):
+    if not job:
+        return
+    currency = _currency_for(quote, job.get('tenant_id'))
+    if any(_currency_for(payment) != currency
+           for payment in list_payments(job.get('tenant_id'))
+           if payment.get('job_id') == job['id'] and payment.get('tipo') != 'team_payment'
+           and payment.get('status') != 'Cancelado'):
+        abort(409, 'Hay pagos del trabajo en otra moneda. Revisa la moneda antes de aceptar la cotización.')
+
+
 def _accept_quote_for_existing_job(quote):
     job = get_job(quote.get('job_id', ''))
     if not job and quote.get('lead_id'):
@@ -2019,6 +2039,7 @@ def _accept_quote_for_existing_job(quote):
             return result
     if not job:
         return {'job': None, 'client': None, 'invoice_ids': [], 'invoices_created': False}
+    _check_quote_job_currency(quote, job)
 
     client = get_client(quote.get('client_id') or job.get('client_id', ''))
     if not client and job.get('lead_id'):
@@ -2035,6 +2056,7 @@ def _accept_quote_for_existing_job(quote):
     store.upsert('quotes', quote)
 
     job['accepted_quote_id'] = quote.get('id')
+    job['currency'] = _currency_for(quote, job.get('tenant_id'))
     job['package'] = quote.get('paquete_nombre') or job.get('package') or ''
     job['price_total'] = float(quote.get('precio_total') or 0)
     job['plan_pago'] = int(quote.get('plan_pago') or job.get('plan_pago') or 1)
@@ -2501,6 +2523,31 @@ def get_settings(tenant_id=None):
     que no tienen sesion -- sin eso, get_tenant_dict caeria al archivo
     compartido en vez de la config de la marca correcta."""
     return store.get_tenant_dict('settings', tenant_id=tenant_id)
+
+
+def _workspace_currency(tenant_id=None):
+    if tenant_id is None and has_request_context():
+        tenant_id = get_current_tenant_id()
+    cache = g.setdefault('workspace_currencies', {}) if has_request_context() else {}
+    if tenant_id not in cache:
+        tenant = (store.get('tenants', tenant_id) or {}) if tenant_id else {}
+        cache[tenant_id] = currencies.WorkspaceCurrency(
+            get_settings(tenant_id=tenant_id).get('company') or {}, tenant.get('currency'),
+        )
+    return cache[tenant_id]
+
+
+def _currency_for(record, tenant_id=None):
+    explicit = currencies.code(record.get('currency'))
+    return explicit or _workspace_currency(tenant_id or record.get('tenant_id')).legacy
+
+
+@app.template_global()
+def money_prefix(record):
+    return currencies.prefix(_currency_for(record or {}))
+
+
+app.jinja_env.globals.update(currency_options=currencies.options, currency_prefix=currencies.prefix)
 
 
 def _package_config_view(package):
@@ -3739,11 +3786,17 @@ def onboarding_page():
         if not name:
             return render_template('onboarding.html', tenant=tenant, company=company,
                                    csrf_token=_new_flow_csrf(), error='Escribe el nombre de tu negocio.'), 400
+        currency = currencies.code(request.form.get('currency'))
+        if not currency:
+            return render_template('onboarding.html', tenant=tenant, company=company,
+                                   csrf_token=_new_flow_csrf(), error='Elige la moneda principal de tu negocio.'), 400
+        if company.get('currency') != currency:
+            company.setdefault('legacy_currency', _workspace_currency(tenant_id).legacy)
         company.update({
             'name': name,
             'email': (request.form.get('email') or '').strip()[:254],
             'phone': (request.form.get('phone') or '').strip()[:40],
-            'currency': request.form.get('currency') if request.form.get('currency') in ('GTQ', 'USD') else 'GTQ',
+            'currency': currency,
         })
         store.save_tenant_dict('settings', settings, tenant_id=tenant_id)
         tenant.update({'name': name, 'logo_letter': name[0].upper(),
@@ -3762,14 +3815,14 @@ def account_plan_page():
     return _render_account_plan(account)
 
 
-def _render_account_plan(account, *, error=None, status=200):
+def _render_account_plan(account, *, error=None, status=200, discount_code=None):
     trial_ends_at = datetime.fromisoformat(account['trial_ends_at'])
     remaining_seconds = max(0, (trial_ends_at - datetime.now(timezone.utc)).total_seconds())
     days_left = ceil(remaining_seconds / 86400)
     return render_template(
         'cuenta_plan.html', account=account, plans=saas.PLANS, days_left=days_left,
         billing_ready=_flow_billing_ready(), price_cents=saas.plan_price_cents,
-        csrf_token=_new_flow_csrf(), error=error,
+        csrf_token=_new_flow_csrf(), error=error, discount_code=discount_code,
     ), status
 
 
@@ -3802,7 +3855,11 @@ def flow_billing_checkout():
     if interval not in saas.BILLING_INTERVALS:
         abort(400)
     plan = account['plan']
-    pending = saas.reserve_checkout_plan(tenant_id, plan, interval)
+    discount_code = (account.get('pending_discount_code') if account['pending_plan']
+                     else request.form.get('discount_code', '').strip().upper()) or None
+    if discount_code and not re.fullmatch(r'[A-Z0-9][A-Z0-9_-]{0,63}', discount_code):
+        return _render_account_plan(account, status=400, error='Revisa el formato del código de descuento.')
+    pending = saas.reserve_checkout_plan(tenant_id, plan, interval, discount_code)
     if not pending:
         return redirect(url_for('account_plan_page', activar=1))
     from src import recurrente
@@ -3823,6 +3880,7 @@ def flow_billing_checkout():
         plan=plan,
         interval=interval,
         attempt=attempt,
+        discount_code=discount_code,
         success_url=_flow_external_url('account_plan_page', checkout='return'),
         cancel_url=_flow_external_url('account_plan_page', checkout='cancelled'),
     )
@@ -3830,7 +3888,10 @@ def flow_billing_checkout():
         if result.get('rejected'):
             saas.release_checkout(tenant_id, attempt, None)
             pending = saas.account_for_tenant(tenant_id)
-        return _render_account_plan(pending, error=result['error'], status=503)
+        return _render_account_plan(
+            pending, error=result['error'], discount_code=discount_code,
+            status=422 if discount_code and result.get('rejected') else 503,
+        )
     if not saas.set_pending_checkout(tenant_id, attempt, result['checkout_id']):
         return redirect(url_for('account_plan_page'))
     return redirect(result['checkout_url'], code=303)
@@ -4101,6 +4162,10 @@ def dashboard():
 
     today = datetime.now(ZoneInfo('America/Guatemala')).date()
     today_str = today.isoformat()
+    workspace = _workspace_currency()
+
+    def dashboard_amount(record, value):
+        return workspace.converted(workspace.record(record), coerce_amount(value))
 
     # Kevin: la lista de "proximas sesiones" quedaba vacia con datos reales
     # porque estaba limitada a los proximos 60 dias -- sus bodas reales
@@ -4157,7 +4222,7 @@ def dashboard():
     workflow_events = [h for h in workflow_engine.get_history(limit=2000)
                        if h.get('instance_id') in _mis_instancias][-10:]
 
-    total_upcoming = sum(coerce_amount(j.get('price_total') or j.get('Total facturado al cliente (Q)')) for j in upcoming_jobs)
+    total_upcoming = sum(dashboard_amount(j, j.get('price_total') or j.get('Total facturado al cliente (Q)')) for j in upcoming_jobs)
 
     # === GRAFICA 1: Ingresos por mes (ultimos 6 meses) ===
     monthly_income = []
@@ -4173,13 +4238,13 @@ def dashboard():
             month_key = paid[:7] if paid else ''
             for m in monthly_income:
                 if m['key'] == month_key:
-                    m['amount'] += coerce_amount(p.get('amount'))
+                    m['amount'] += dashboard_amount(p, p.get('amount'))
                     break
 
     # === GRAFICA 2: Pie chart ===
     all_payments = _visible_billable_payments()
-    annual_finances = _payment_financial_summary(all_payments, today, today.year)
-    financial_history = _payment_financial_summary(all_payments, today)
+    annual_finances = _payment_financial_summary(all_payments, today, today.year, workspace=workspace)
+    financial_history = _payment_financial_summary(all_payments, today, workspace=workspace)
     total_paid = annual_finances['paid']
     total_pending = annual_finances['pending']
     total_late = annual_finances['late']
@@ -4323,7 +4388,7 @@ def dashboard():
                     continue
                 key = _bucket_key(_parse_iso_day(job.get('boda_date') or job.get('created')), range_key)
                 if key in keys_index:
-                    revenue_series[keys_index[key]] += coerce_amount(job.get('price_total') or job.get('Total facturado al cliente (Q)'))
+                    revenue_series[keys_index[key]] += dashboard_amount(job, job.get('price_total') or job.get('Total facturado al cliente (Q)'))
 
             for day, event_type in scheduled_events:
                 if job_type != 'All Job Types' and event_type != job_type:
@@ -4342,7 +4407,7 @@ def dashboard():
                     continue
                 key = _bucket_key(_parse_iso_day(payment.get('paid_date') or payment.get('fecha_pago') or payment.get('sent_at') or payment.get('due_date')), range_key)
                 if key in keys_index:
-                    amount = coerce_amount(payment.get('amount'))
+                    amount = dashboard_amount(payment, payment.get('amount'))
                     if payment.get('status') == 'Pagado':
                         payment_series[keys_index[key]] += amount
 
@@ -4368,7 +4433,7 @@ def dashboard():
     paid_by_year = defaultdict(lambda: [0.0] * 12)
     projected_by_year = defaultdict(lambda: [0.0] * 12)
     for p in all_dashboard_payments:
-        amount = coerce_amount(p.get('amount'))
+        amount = dashboard_amount(p, p.get('amount'))
         if p.get('status') == 'Pagado':
             paid_day = _parse_iso_day(p.get('paid_date') or p.get('fecha_pago') or p.get('sent_at') or p.get('due_date'))
             if paid_day:
@@ -4403,6 +4468,7 @@ def dashboard():
 
     return render_template('dashboard.html',
                            today=today,
+                           reporting_currency=workspace,
                            current_year=today.year,
                            financial_history=financial_history,
                            upcoming_jobs=upcoming_jobs,
@@ -5017,6 +5083,7 @@ def api_lead_create_quote(lead_id):
         'created': _dt.now().isoformat()[:10],
         'aceptada_en': None,
         'tenant_id': lead.get('tenant_id') or get_current_tenant_id(),
+        'currency': _workspace_currency(lead.get('tenant_id')).primary,
     }
     _assign_quote_number(quote)
     store.upsert('quotes', quote)
@@ -6096,12 +6163,15 @@ def job_detail(job_id):
         if q.get('job_id') == job_id or (job.get('lead_id') and q.get('lead_id') == job.get('lead_id'))
     ]
     quotes_by_id = {q.get('id'): q for q in quotes}
+    workspace = _workspace_currency(job.get('tenant_id'))
     invoice_groups_map = {}
     for p in sorted(payments, key=lambda row: (row.get('quote_id') or row.get('invoice_id') or '', row.get('due_date') or '', row.get('cuota') or 0)):
         group_key = p.get('quote_id') or p.get('invoice_group_id') or p.get('invoice_id') or p.get('id')
         quote = quotes_by_id.get(p.get('quote_id')) or {}
-        group = invoice_groups_map.setdefault(group_key, {
+        currency = workspace.record(p)
+        group = invoice_groups_map.setdefault((group_key, currency), {
             'id': group_key,
+            'currency': currency,
             'invoice_id': p.get('invoice_id') or p.get('id'),
             # Llave para ENLAZAR. invoice_id sirve para mostrar, pero puede
             # estar repetido entre bodas; el id de la fila es unico, asi que
@@ -6337,6 +6407,7 @@ def invoices_list():
     """Invoices Overview: una fila por factura (agrupa cuotas de un mismo
     quote/invoice_id), igual que la agrupacion que ya existe en job_detail
     pero a traves de todos los jobs en vez de uno solo."""
+    workspace = _workspace_currency()
     payments_all = _visible_billable_payments()
     clients = {c['id']: c for c in list_clients()}
     jobs = {j['id']: j for j in list_jobs()}
@@ -6348,7 +6419,7 @@ def invoices_list():
         # invoice_id repetido entre clientes (import viejo) fusionaba dos
         # facturas distintas en una fila, sumando montos de gente distinta.
         group_key = (p.get('job_id') or '',
-                     p.get('quote_id') or p.get('invoice_id') or p.get('id'))
+                     p.get('quote_id') or p.get('invoice_id') or p.get('id'), workspace.record(p))
         quote = quotes_by_id.get(p.get('quote_id')) or {}
         job = jobs.get(p.get('job_id'))
         client = clients.get(p.get('client_id'))
@@ -6358,6 +6429,7 @@ def invoices_list():
             'title': quote.get('paquete_nombre') or p.get('concepto') or p.get('invoice_id') or 'Invoice',
             'client_name': _client_name(client=client) if client else 'Sin cliente',
             'job_name': job.get('nombre') if job else 'Sin job',
+            'currency': workspace.record(p),
             'total': 0.0,
             'paid': 0.0,
             'next_due': '',
@@ -6377,11 +6449,11 @@ def invoices_list():
         invoices.append(group)
     invoices.sort(key=lambda g: (0 if g['status'] != 'Pagado' else 1, g.get('next_due') or ''))
 
-    total_billed = sum(g['total'] for g in invoices)
-    total_paid = sum(g['paid'] for g in invoices)
-    total_balance = sum(g['balance'] for g in invoices)
+    total_billed = sum(workspace.converted(g['currency'], g['total']) for g in invoices)
+    total_paid = sum(workspace.converted(g['currency'], g['paid']) for g in invoices)
+    total_balance = sum(workspace.converted(g['currency'], g['balance']) for g in invoices)
 
-    return render_template('invoices.html', invoices=invoices,
+    return render_template('invoices.html', invoices=invoices, reporting_currency=workspace,
                           total_billed=total_billed, total_paid=total_paid, total_balance=total_balance)
 
 
@@ -6395,9 +6467,10 @@ def payments_list():
         selected_year = today.year
     if request.args.get('year') == 'all':
         selected_year = None
+    workspace = _workspace_currency()
     all_records = _visible_billable_payments()
-    financial_history = _payment_financial_summary(all_records, today)
-    annual_finances = _payment_financial_summary(all_records, today, selected_year)
+    financial_history = _payment_financial_summary(all_records, today, workspace=workspace)
+    annual_finances = _payment_financial_summary(all_records, today, selected_year, workspace=workspace)
     payment_years = sorted({day.year for p in all_records if (day := _payment_reporting_day(p))}
                            | {today.year} | ({selected_year} if selected_year else set()), reverse=True)
     payments_all = [p for p in all_records if selected_year is None
@@ -6443,6 +6516,7 @@ def payments_list():
 
     return render_template('payments.html',
                           payments=payments_all,
+                          reporting_currency=workspace,
                           total_due=total_due,
                           total_unpaid=total_unpaid,
                           current_year=today.year,
@@ -6483,7 +6557,7 @@ def _row_saldo_vivo(row):
     return round(max(float(row.get('amount') or 0), 0), 2)
 
 
-def _invoice_estado(total, pagado, pendiente, schedule, *, cancelada=False):
+def _invoice_estado(total, pagado, pendiente, schedule, *, cancelada=False, simbolo='Q'):
     """Estado de la factura como documento (no de una cuota suelta).
 
     Sistema de documentos (29-ago-2026). Kevin pidio estados claros:
@@ -6528,7 +6602,7 @@ def _invoice_estado(total, pagado, pendiente, schedule, *, cancelada=False):
         cuantas = len(vencidas)
         return ('Vencida', 'danger',
                 f'{cuantas} pago{"s" if cuantas != 1 else ""} vencido'
-                f'{"s" if cuantas != 1 else ""} por Q{monto:,.2f}.')
+                f'{"s" if cuantas != 1 else ""} por {simbolo}{monto:,.2f}.')
     if pagado > 0.005:
         return 'Parcialmente pagada', 'warning', 'Ya se recibio una parte del total.'
     return 'Pendiente', 'info', 'Todavia no se ha recibido ningun pago.'
@@ -6629,17 +6703,16 @@ def _invoice_document(invoice_id, *, tenant_id=None, payment_rows=None):
     pagado = round(max(total - pendiente, 0), 2)
 
     cancelada = bool(schedule) and all((p.get('status') or '') == 'Cancelado' for p in schedule)
-    etiqueta, tono, detalle = _invoice_estado(total, pagado, pendiente, schedule, cancelada=cancelada)
+    document_currency = _currency_for(selected, tenant_id or (job or {}).get('tenant_id'))
+    simbolo_moneda = currencies.prefix(document_currency)
+    etiqueta, tono, detalle = _invoice_estado(
+        total, pagado, pendiente, schedule, cancelada=cancelada, simbolo=simbolo_moneda,
+    )
 
     # --- filas para el historial/calendario que renderiza el componente ---
     hoy = date.today()
     filas = []
     proximo = None
-    # La moneda sale del tema de la cuenta, no escrita a mano: una cuenta
-    # que no facture en quetzales mostraria el simbolo equivocado.
-    simbolo_moneda = (_document_theme(
-        (job or {}).get('tenant_id') or (selected or {}).get('tenant_id')
-    ) or {}).get('currency_symbol') or 'Q'
     for fila in schedule:
         importe = _row_original_amount(fila)
         cobrado = _row_paid_amount(fila)
@@ -6725,6 +6798,7 @@ def _invoice_document(invoice_id, *, tenant_id=None, payment_rows=None):
                      'monto': _row_saldo_vivo(proximo)}
                     if proximo else None),
         'concepto': concepto,
+        'currency': document_currency,
         'incluye': incluye or [],
         # Desglose resuelto por el mismo camino que la cotizacion: si el
         # paquete tiene servicios estructurados salen agrupados y con icono
@@ -6779,7 +6853,7 @@ def invoice_document_preview(invoice_id):
     terms = _load_terms_templates(tenant_id) if tenant_id else []
     return render_template(
         'invoice_document.html',
-        doc=doc, theme=_document_theme(tenant_id), publico=False,
+        doc=doc, theme=_document_theme(tenant_id, currency=doc['currency']), publico=False,
         terms_blocks=(terms[0].get('blocks') if terms else []) or [],
         pdf_url=f'/invoices/{invoice_id}/pdf',
         pay_url=None,
@@ -7856,6 +7930,7 @@ def api_settings_package_save():
     includes = data.get('includes')
     if isinstance(includes, str):
         includes = [line.strip() for line in includes.split('\n') if line.strip()]
+    existing = store.get('packages', package_id)
     package = {
         'id': package_id,
         'name': data.get('name', '').strip(),
@@ -7864,6 +7939,7 @@ def api_settings_package_save():
         'duration_hours': duration,
         'num_photos': num_photos,
         'price': price,
+        'currency': _currency_for(existing) if existing else _workspace_currency().primary,
         'includes': includes or [],
     }
     if not package['name']:
@@ -8561,9 +8637,11 @@ def _apply_payment_sequentially(job_id, amount_received, paid_date):
     if amount_received <= 0:
         return []
 
+    currency = _currency_for(get_job(job_id) or {})
     pending = sorted(
-        [p for p in store.list('payments') if p.get('job_id') == job_id and p.get('status') != 'Pagado'
-         and p.get('tipo') != 'team_payment'],
+        [p for p in store.list('payments') if p.get('job_id') == job_id
+         and p.get('status') not in ('Pagado', 'Cancelado')
+         and p.get('tipo') != 'team_payment' and _currency_for(p) == currency],
         key=lambda p: p.get('due_date') or ''
     )
     if not pending:
@@ -8588,7 +8666,7 @@ def _apply_payment_sequentially(job_id, amount_received, paid_date):
         target['amount'] = round(target_balance - amount_received, 2)
         target['paid_date'] = paid_date
         target['fecha_pago'] = paid_date
-        target['last_action'] = f'Abono parcial de Q{amount_received:,.2f} el {paid_date} (saldo Q{target["amount"]:,.2f})'
+        target['last_action'] = f'Abono parcial de {currencies.prefix(currency)}{amount_received:,.2f} el {paid_date} (saldo {currencies.prefix(currency)}{target["amount"]:,.2f})'
         store.upsert('payments', target)
         return [target]
 
@@ -8619,7 +8697,7 @@ def _apply_payment_sequentially(job_id, amount_received, paid_date):
             if applied <= 0:
                 continue
             row['amount'] = round(row_amount - applied, 2)
-            row['last_action'] = f'Credito de Q{applied:,.2f} aplicado el {paid_date} (sobrepago en otra cuota)'
+            row['last_action'] = f'Credito de {currencies.prefix(currency)}{applied:,.2f} aplicado el {paid_date} (sobrepago en otra cuota)'
             if row['amount'] <= 0.01:
                 row['amount'] = 0.0
                 row['status'] = 'Pagado'
@@ -11576,6 +11654,7 @@ def api_job_create_quote(job_id):
             'created': date.today().isoformat(),
             'sent_at': date.today().isoformat(),
             'tenant_id': job_local.get('tenant_id') or get_current_tenant_id(),
+            'currency': _currency_for(job_local),
         }
         _assign_quote_number(quote)
         store.upsert('quotes', quote)
@@ -11662,6 +11741,7 @@ def api_job_create_invoice(job_id):
             'status': 'Pendiente',
             'sent_at': date.today().isoformat(),
             'tenant_id': job_local.get('tenant_id') or get_current_tenant_id(),
+            'currency': _currency_for(job_local),
         }
         store.upsert('payments', payment)
         return jsonify({
@@ -11789,13 +11869,13 @@ def _invoice_send_email_text(pay, client, job, lead, host, *, emitir_token=False
                else f'Estado de cuenta · Factura {invoice_id} - {empresa}')
     summary = (
         f'Te compartimos el detalle de tu próximo pago con {empresa}. '
-        f'Actualmente tienes un saldo pendiente de Q{amount:,.2f} '
+        f'Actualmente tienes un saldo pendiente de {money_prefix(pay)}{amount:,.2f} '
         f'correspondiente a tu factura {invoice_id}.'
         if amount > 0 else f'Tu factura {invoice_id} está pagada. Gracias por tu pago.'
     )
     if amount > 0 and installment:
         due = _format_date_es(installment.get('due_date')) or 'Por definir'
-        summary += (f'\n\nCuota pendiente: Q{_row_saldo_vivo(installment):,.2f}'
+        summary += (f'\n\nCuota pendiente: {money_prefix(pay)}{_row_saldo_vivo(installment):,.2f}'
                     f'\nFecha de vencimiento: {due}')
     body = (
         f"Hola {name},\n\n"
@@ -11963,7 +12043,7 @@ def api_pago_create_payment_link(pago_id):
     result = recurrente.create_checkout(
         name=concepto,
         amount_in_cents=round(amount * 100),
-        currency='GTQ',
+        currency=_currency_for(pay),
         success_url=redirect_url,
         cancel_url=redirect_url,
         tenant_id=pay.get('tenant_id'),
@@ -12034,8 +12114,8 @@ def _payment_reminder_email_text(pay, client, job, payment_link):
     body = (
         f"Hola {name},\n\n"
         f"Te escribo para recordarte tu proximo pago con {empresa}.\n\n"
-        f"Saldo total pendiente: Q{balance:,.2f}\n"
-        f"Cuota pendiente: Q{amount:,.2f}\n"
+        f"Saldo total pendiente: {money_prefix(pay)}{balance:,.2f}\n"
+        f"Cuota pendiente: {money_prefix(pay)}{amount:,.2f}\n"
         f"Vence: {due_date_str or 'Por definir'} ({when_text})\n\n"
         f"Opciones de pago:\n\n" + "\n\n".join(options) + "\n\n"
         f"Cualquier duda, avisame.\n\nSaludos,\n{empresa}"
@@ -12172,7 +12252,7 @@ def check_and_send_payment_reminders(host_url=None):
             result = recurrente.create_checkout(
                 name=pay.get('concepto') or invoice_id,
                 amount_in_cents=round(amount * 100),
-                currency='GTQ',
+                currency=_currency_for(pay),
                 success_url=redirect_url,
                 cancel_url=redirect_url,
                 tenant_id=pay.get('tenant_id'),
@@ -13384,7 +13464,25 @@ def api_settings_company_update():
         s['company'] = {}
 
     if 'name' in data: s['company']['name'] = data['name']
-    if 'currency' in data: s['company']['currency'] = data['currency']
+    company = s['company']
+    existing = _workspace_currency()
+    primary = currencies.code(data.get('currency', existing.primary))
+    if not primary:
+        return jsonify(ok=False, error='Elige una moneda principal válida.'), 400
+    if 'usd_rate' in data and primary != currencies.SECONDARY:
+        raw = data['usd_rate']
+        exchange_rate = currencies.rate(raw)
+        if raw not in ('', None) and exchange_rate is None:
+            return jsonify(ok=False, error='La tasa debe indicar cuántas unidades de tu moneda equivalen a US$1.'), 400
+        rates = company.setdefault('usd_rates', {})
+        if exchange_rate is None:
+            rates.pop(primary, None)
+        else:
+            rates[primary] = str(exchange_rate)
+    if 'currency' in data:
+        if primary != existing.primary:
+            company.setdefault('legacy_currency', existing.legacy)
+        company['currency'] = primary
     if 'timezone' in data: s['company']['timezone'] = data['timezone']
     if 'email' in data: s['company']['email'] = data['email']
     if 'phone' in data: s['company']['phone'] = data['phone']
@@ -13826,7 +13924,7 @@ def _css_font_stack(valor, respaldo='Inter, system-ui, -apple-system, sans-serif
     return ', '.join(partes) if partes else respaldo
 
 
-def _document_theme(tenant_id, snapshot=None):
+def _document_theme(tenant_id, snapshot=None, *, currency=None):
     """Tokens visuales de CUALQUIER documento de Flow CRM (cotizacion,
     factura, y lo que venga) para una cuenta.
 
@@ -13843,9 +13941,10 @@ def _document_theme(tenant_id, snapshot=None):
     enviada ayer NO debe cambiar silenciosamente" -- y hereda lo demas.
     """
     base = _quote_theme_for_tenant(tenant_id)
-    if not snapshot:
-        return base
-    tema = {**base, **{k: v for k, v in snapshot.items() if v not in (None, '')}}
+    tema = {**base, **{k: v for k, v in (snapshot or {}).items() if v not in (None, '')}}
+    if currency:
+        tema['currency_symbol'] = currencies.prefix(currency)
+        tema['currency_label'] = f'{currencies.options()[currency]} ({currency})'
     # La marca NUNCA sale del snapshot: se re-resuelve siempre desde el
     # tenant. Un snapshot es una foto de lo cosmetico, no una credencial de
     # identidad -- si alguna vez se guardo mal, no puede convertirse en la
@@ -13877,7 +13976,7 @@ def _snapshot_public_quote_extras(quote, tenant_id):
             if terms_template_id else (templates[0] if templates else None)
         quote['terms_snapshot'] = (chosen or {}).get('blocks', [])
     if quote.get('theme_snapshot') is None:
-        quote['theme_snapshot'] = _quote_theme_for_tenant(tenant_id)
+        quote['theme_snapshot'] = _document_theme(tenant_id, currency=currencies.code(quote.get('currency')))
     return quote
 
 
@@ -14067,7 +14166,7 @@ def quote_view(quote_id):
     # usarlo tal cual dejaba media hoja de estilos con variables vacias
     # (boton de aceptar blanco sobre blanco). El merge conserva lo que el
     # snapshot si guardo -- la garantia de "no cambia sola" sigue intacta.
-    theme = _document_theme(_tenant_para_marca, quote.get('theme_snapshot'))
+    theme = _document_theme(_tenant_para_marca, quote.get('theme_snapshot'), currency=currencies.code(quote.get('currency')))
     portfolio = quote.get('portfolio_snapshot')
     if portfolio is None:
         portfolio = _load_portfolio(_tenant_para_marca)
@@ -14249,11 +14348,13 @@ def quote_edit(quote_id):
         'quote_edit.html',
         quote=quote,
         options=quote.get('options') or [],
+        quote_currency=_currency_for(quote),
+        workspace_currency=_workspace_currency(quote.get('tenant_id')),
         display_name=display_name,
         display_email=display_email,
         payment_preview={n: _payment_due_dates(n, (job or {}).get('boda_date') or (lead or {}).get('fecha_tentativa')) for n in range(1, 7)},
         plan_pago_opciones=quote.get('plan_pago_opciones') or [1, 2, 3, 4],
-        saved_packages=_load_packages(),
+        saved_packages=[{**pkg, 'currency': _currency_for(pkg)} for pkg in _load_packages()],
         brand=brand,
         # BLOQUE D: el builder deja ELEGIR de estas librerias (armarlas es
         # Settings > Cotizaciones, BLOQUE F); pueden venir vacias todavia.
@@ -14294,12 +14395,31 @@ def api_quote_create_draft():
         'client_id': (job.get('client_id') if job else '') or (lead.get('client_id') if lead else ''),
         'status': 'Borrador',
         'options': [],
+        'currency': _workspace_currency(tenant_id).primary,
         'created': date.today().isoformat(),
         'tenant_id': tenant_id,
     }
     _assign_quote_number(quote, tenant_id)
     store.upsert('quotes', quote)
     return jsonify({'ok': True, 'quote_id': quote_id, 'edit_url': f'/quotes/{quote_id}/edit'})
+
+
+@app.route('/api/quotes/<quote_id>/currency', methods=['POST'])
+def api_quote_currency(quote_id):
+    requested = currencies.code((request.get_json(silent=True) or {}).get('currency'))
+    workspace = _workspace_currency()
+    if not requested or requested not in (workspace.primary, currencies.SECONDARY):
+        return jsonify(ok=False, error='Elige la moneda principal de tu negocio o USD.'), 400
+    with store.locked_tables('quotes'):
+        quote = store.get('quotes', quote_id)
+        if not quote:
+            abort(404)
+        if (quote.get('status') not in (None, '', 'Borrador') or quote.get('options')
+                or quote.get('precio_total') or quote.get('extras_catalog') or quote.get('items')):
+            return jsonify(ok=False, error='Elige la moneda antes de agregar precios a la cotización.'), 409
+        quote['currency'] = requested
+        store.upsert('quotes', quote)
+    return jsonify(ok=True)
 
 
 @app.route('/api/quotes/<quote_id>/options', methods=['POST'])
@@ -14407,38 +14527,45 @@ def api_quote_option_save(quote_id):
     if not isinstance(products, list):
         products = []
 
-    options = quote.get('options') or []
-    option_id = data.get('id')
-    option = {
-        'id': option_id or ('opt-' + uuid.uuid4().hex[:6]),
-        'name': name,
-        'subtitle': (data.get('subtitle') or '').strip(),
-        'description': (data.get('description') or '').strip(),
-        'precio_total': precio_total,
-        'precio_base': precio_base,
-        'precio_anterior': precio_anterior,
-        'descuento': descuento,
-        'horas': horas,
-        'label': (data.get('label') or '').strip(),
-        'order': data.get('order') if isinstance(data.get('order'), int) else len(options),
-        'incluye': incluye,
-        'groups': groups,
-        'servicios': servicios,
-        'products': products,
-        'photos': photos,
-        'notas': data.get('notas') or '',
-    }
-    existing_idx = next((i for i, o in enumerate(options) if o.get('id') == option_id), None) if option_id else None
-    if existing_idx is not None:
-        options[existing_idx] = option
-    else:
-        if len(options) >= 3:
-            return jsonify({'ok': False, 'error': 'Maximo 3 opciones de paquete por cotizacion'}), 400
-        options.append(option)
+    with store.locked_tables('quotes'):
+        quote = store.get('quotes', quote_id)
+        if not quote or quote.get('status') not in (None, '', 'Borrador'):
+            return jsonify(ok=False, error='La cotización ya no se puede editar.'), 409
+        if data.get('currency') is not None and data.get('currency') != _currency_for(quote):
+            return jsonify(ok=False, error='La moneda cambió. Recarga la cotización antes de guardar el precio.'), 409
+        options = quote.get('options') or []
+        option_id = data.get('id')
+        option = {
+            'id': option_id or ('opt-' + uuid.uuid4().hex[:6]),
+            'name': name,
+            'subtitle': (data.get('subtitle') or '').strip(),
+            'description': (data.get('description') or '').strip(),
+            'precio_total': precio_total,
+            'precio_base': precio_base,
+            'precio_anterior': precio_anterior,
+            'descuento': descuento,
+            'horas': horas,
+            'label': (data.get('label') or '').strip(),
+            'order': data.get('order') if isinstance(data.get('order'), int) else len(options),
+            'incluye': incluye,
+            'groups': groups,
+            'servicios': servicios,
+            'products': products,
+            'photos': photos,
+            'notas': data.get('notas') or '',
+        }
+        existing_idx = next((i for i, o in enumerate(options) if o.get('id') == option_id), None) if option_id else None
+        if existing_idx is not None:
+            options[existing_idx] = option
+        else:
+            if len(options) >= 3:
+                return jsonify({'ok': False, 'error': 'Maximo 3 opciones de paquete por cotizacion'}), 400
+            options.append(option)
 
-    quote['options'] = options
-    store.upsert('quotes', quote)
-    return jsonify({'ok': True, 'options': options})
+        quote.setdefault('currency', _currency_for(quote))
+        quote['options'] = options
+        store.upsert('quotes', quote)
+        return jsonify({'ok': True, 'options': options})
 
 
 @app.route('/api/quotes/<quote_id>/options/<option_id>', methods=['DELETE'])
@@ -14546,8 +14673,15 @@ def api_quote_extras_save(quote_id):
             'price': price,
         })
 
-    quote['extras_catalog'] = catalog
-    store.upsert('quotes', quote)
+    with store.locked_tables('quotes'):
+        quote = store.get('quotes', quote_id)
+        if not quote or quote.get('status') not in (None, '', 'Borrador'):
+            return jsonify(ok=False, error='La cotización ya no se puede editar.'), 409
+        if data.get('currency') is not None and data.get('currency') != _currency_for(quote):
+            return jsonify(ok=False, error='La moneda cambió. Recarga la cotización antes de guardar el precio.'), 409
+        quote.setdefault('currency', _currency_for(quote))
+        quote['extras_catalog'] = catalog
+        store.upsert('quotes', quote)
     return jsonify({'ok': True, 'extras_catalog': catalog})
 
 
@@ -14705,6 +14839,7 @@ def api_quote_templates_save():
         'name': name,
         'description': (data.get('description') or '').strip(),
         'options': options,
+        'currency': _currency_for(existing) if existing else _workspace_currency().primary,
         'plan_pago_opciones': data.get('plan_pago_opciones') or [1, 2, 3, 4],
         'terms_template_id': data.get('terms_template_id') or '',
         'order': data.get('order') if isinstance(data.get('order'), int) else (existing or {}).get('order', 0),
@@ -14756,6 +14891,7 @@ def api_quote_create_from_template():
         'plan_pago_opciones': list(template.get('plan_pago_opciones') or [1, 2, 3, 4]),
         'terms_template_id': template.get('terms_template_id') or '',
         'quote_template_id': template_id,
+        'currency': _currency_for(template, tenant_id),
         'created': date.today().isoformat(),
         'tenant_id': tenant_id,
     }
@@ -14775,6 +14911,8 @@ def quote_accept(quote_id):
     quote = next((q for q in quotes if q.get('id') == quote_id), None)
     if not quote:
         abort(404)
+    if quote.get('job_id'):
+        _check_quote_job_currency(quote, get_job(quote['job_id']))
     if quote.get('revision_pending') and quote.get('status') == 'Borrador' and not (session.get('logged_in') and session.get('tenant_id') == quote.get('tenant_id')):
         abort(404)
     brand = resolve_pdf_brand(quote.get('tenant_id'))
@@ -14785,7 +14923,7 @@ def quote_accept(quote_id):
     # decision de aca abajo (idempotencia, conversion, pagos).
     # Mismo merge que quote_view (ver comentario alla): el snapshot viejo no
     # trae los tokens del sistema de documentos.
-    theme = _document_theme(quote.get('tenant_id'), quote.get('theme_snapshot'))
+    theme = _document_theme(quote.get('tenant_id'), quote.get('theme_snapshot'), currency=currencies.code(quote.get('currency')))
     if request.path.startswith('/q/'):
         public_base = '/q/' + request.path.split('/')[2]
     else:
@@ -15236,7 +15374,7 @@ def public_invoice_view(token):
 
     tenant_id = ((doc['job'] or {}).get('tenant_id')
                  or (doc['selected'] or {}).get('tenant_id'))
-    theme = _document_theme(tenant_id)
+    theme = _document_theme(tenant_id, currency=doc['currency'])
     terms = _load_terms_templates(tenant_id) if tenant_id else []
     # El PDF solo se ofrece si de verdad se puede generar: invoice_pdf()
     # exige invoice_id + job + client y si no, aborta con 404. Mostrar el
@@ -15319,7 +15457,9 @@ def quote_pdf(quote_id, *, export_record=None):
     # puede depender de session['tenant_id'] como en las rutas internas.
     pdf_tenant_id = quote.get('tenant_id') or (locals().get('job') or {}).get('tenant_id')
     brand = resolve_pdf_brand(pdf_tenant_id)
-    pdf_bytes = generate_quote_pdf(quote_for_pdf, lead, brand=brand)
+    pdf_bytes = generate_quote_pdf(quote_for_pdf, lead, brand=brand, simbolo=_document_theme(
+        pdf_tenant_id, quote.get('theme_snapshot'), currency=currencies.code(quote.get('currency')),
+    )['currency_symbol'])
     return Response(pdf_bytes, mimetype='application/pdf', headers={
         'Content-Disposition': f'inline; filename="cotizacion-{quote_id}.pdf"'
     })
@@ -15381,7 +15521,7 @@ def contract_view(contract_id):
         client=client,
         terms=document_contract_terms(job, contract, brand),
         brand=brand,
-        theme=_document_theme(job.get('tenant_id') or contract.get('tenant_id')),
+        theme=_document_theme(job.get('tenant_id') or contract.get('tenant_id'), currency=currencies.code(job.get('currency'))),
     )
 
 
@@ -15399,7 +15539,7 @@ def contract_pdf(contract_id, *, export_record=None):
 
     tenant_id = job.get('tenant_id') or contract.get('tenant_id')
     brand = resolve_pdf_brand(tenant_id)
-    theme = _document_theme(tenant_id)
+    theme = _document_theme(tenant_id, currency=currencies.code(job.get('currency')))
     # Mismo sistema que el contrato web y que la factura PDF. Se le pasa el
     # cliente ya resuelto para que el renderer no tenga que saber como se
     # arma un nombre en el CRM.
@@ -15460,7 +15600,7 @@ def invoice_pdf(invoice_id, *, payment_rows=None):
     doc = _invoice_document(invoice_id, tenant_id=tenant_id, payment_rows=payment_rows)
     if not doc:
         abort(404)
-    theme = _document_theme(tenant_id)
+    theme = _document_theme(tenant_id, currency=doc['currency'])
     pdf_bytes = render_invoice_pdf(
         doc, brand,
         simbolo=theme.get('currency_symbol') or 'Q',
@@ -15722,7 +15862,7 @@ def client_portal(client_id):
             result = recurrente.create_checkout(
                 name=p.get('concepto') or invoice_id,
                 amount_in_cents=round(amount * 100),
-                currency='GTQ',
+                currency=_currency_for(p, client.get('tenant_id')),
                 success_url=redirect_url,
                 cancel_url=redirect_url,
                 tenant_id=client.get('tenant_id'),
@@ -15735,14 +15875,15 @@ def client_portal(client_id):
 
     invoice_groups = []
     seen_group_keys = set()
+    workspace = _workspace_currency(client.get('tenant_id'))
     for p in payments:
-        group_key = p.get('quote_id') or p.get('job_id') or p.get('invoice_id')
+        group_key = (p.get('quote_id') or p.get('job_id') or p.get('invoice_id'), workspace.record(p))
         if group_key in seen_group_keys:
             continue
         seen_group_keys.add(group_key)
         rows = [
             r for r in payments
-            if (r.get('quote_id') or r.get('job_id') or r.get('invoice_id')) == group_key
+            if (r.get('quote_id') or r.get('job_id') or r.get('invoice_id'), workspace.record(r)) == group_key
         ]
         rows.sort(key=lambda r: (r.get('due_date') or '', r.get('cuota') or 0))
         for r in rows:
@@ -15766,6 +15907,7 @@ def client_portal(client_id):
             'package_name': package_name,
             'package_incluye': package_incluye,
             'rows': rows,
+            'currency': group_key[1],
             'total': total,
             'paid': paid,
             'balance': max(total - paid, 0),
@@ -15801,9 +15943,13 @@ def client_portal(client_id):
         except ValueError:
             pass
 
-    total_all = sum(g['total'] for g in invoice_groups)
-    paid_all = sum(g['paid'] for g in invoice_groups)
-    payment_pct = round((paid_all / total_all) * 100) if total_all else 0
+    portal_totals = {}
+    for group in invoice_groups:
+        amounts = portal_totals.setdefault(group['currency'], {'total': 0, 'paid': 0})
+        amounts['total'] += group['total']
+        amounts['paid'] += group['paid']
+    for amounts in portal_totals.values():
+        amounts['percent'] = round(amounts['paid'] / amounts['total'] * 100) if amounts['total'] else 0
 
     next_due = None
     for g in invoice_groups:
@@ -15855,9 +16001,7 @@ def client_portal(client_id):
                           quotes=quotes,
                           payments=payments,
                           invoice_groups=invoice_groups,
-                          total_all=total_all,
-                          paid_all=paid_all,
-                          payment_pct=payment_pct,
+                          portal_totals=portal_totals,
                           next_due=next_due,
                           steps_done=steps_done,
                           contracts=contracts,

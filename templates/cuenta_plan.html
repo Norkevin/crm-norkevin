@@ -97,6 +97,7 @@
           {% if account.pending_plan %}
             <input type="hidden" name="interval" value="{{ pending_interval }}">
             <p class="flow-account-status">{{ selected_plan.name }} · US${{ price_cents(account.plan, pending_interval) // 100 }} {{ 'al año' if pending_interval == 'year' else 'al mes' }}.</p>
+            {% if account.pending_discount_code %}<p class="flow-account-note">Código para este pago {{ account.pending_discount_code }}.</p>{% endif %}
           {% else %}
             <fieldset class="flow-account-options">
               <legend>Frecuencia de pago de {{ selected_plan.name }}</legend>
@@ -112,6 +113,13 @@
                 </span>
               </label>
             </fieldset>
+            <div class="flow-account-field flow-account-discount">
+              <label for="discount-code">Código de descuento <span class="flow-account-note">(opcional)</span></label>
+              <input id="discount-code" name="discount_code" maxlength="64" autocomplete="off"
+                     autocapitalize="characters" spellcheck="false" value="{{ discount_code or '' }}"
+                     aria-describedby="discount-code-help">
+              <span id="discount-code-help" class="flow-account-note">Verás el total con descuento en Recurrente antes de pagar.</span>
+            </div>
           {% endif %}
           <button class="login-btn flow-account-primary" type="submit">{{ 'Retomar pago en Recurrente' if account.pending_plan else 'Continuar al pago en Recurrente' }}</button>
         </form>
@@ -119,7 +127,7 @@
         {% if account.checkout_id %}
           <form method="post" action="{{ url_for('flow_billing_change_checkout') }}">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-            <button class="login-btn" type="submit">Cambiar plan o frecuencia</button>
+            <button class="login-btn" type="submit">Cambiar plan, frecuencia o código</button>
           </form>
         {% endif %}
       {% else %}
