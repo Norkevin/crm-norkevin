@@ -1,0 +1,14 @@
+{% macro workflow_template_field(field_id, workflow_choices, hint='') %}
+  {% if workflow_choices %}
+  {% set choices, default_id = workflow_choices %}
+  <div class="form-group">
+    <label class="form-label" for="{{ field_id }}">Workflow</label>
+    <select class="form-input" id="{{ field_id }}" name="workflow_template_id"{% if hint %} aria-describedby="{{ field_id }}-hint"{% endif %}>
+      {% for id, workflow in choices.items() %}
+      <option value="{{ id }}" {% if id == default_id %}selected{% endif %}>{{ workflow.name }}{% if id == default_id %} · Predeterminado{% endif %}</option>
+      {% endfor %}
+    </select>
+    {% if hint %}<p class="sn-muted" id="{{ field_id }}-hint">{{ hint }}</p>{% endif %}
+  </div>
+  {% endif %}
+{% endmacro %}

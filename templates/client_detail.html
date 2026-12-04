@@ -516,6 +516,8 @@
           <input class="form-input" id="lead-date" name="fecha_tentativa" type="date">
         </div>
       </div>
+      {% from '_workflow_template_field.html' import workflow_template_field %}
+      {{ workflow_template_field('lead-workflow-template', job_workflow_choices, 'Al aceptar el lead, el trabajo sigue este workflow.') }}
       <div class="form-group">
         <label class="form-label" for="lead-address">Dirección de facturación</label>
         <input class="form-input" id="lead-address" name="address" value="{{ cliente.get('Dirección facturación') or '' }}"
@@ -548,6 +550,7 @@
           <input class="form-input" id="job-total" name="price_total" type="number" min="0" step="0.01">
         </div>
       </div>
+      {{ workflow_template_field('job-workflow-template', job_workflow_choices) }}
       <div class="form-group">
         <label class="form-label" for="job-location">Lugar</label>
         <input class="form-input" id="job-location" name="location" value="{{ cliente.get('Dirección facturación') or '' }}">

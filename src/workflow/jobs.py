@@ -1,9 +1,11 @@
-"""Workspace choices for the part of a workflow that belongs to a job."""
+"""Workspace workflows pair a consultation template with a job template."""
 from .models import ActionType, Step, TriggerType, Workflow
-from .templates import PRODUCTION_WORKFLOW, _saved_override, _tenant_template_id
+from .templates import LEAD_WORKFLOW, PRODUCTION_WORKFLOW, _saved_override, _tenant_template_id
 from ..storage import store
 
 BASE_ID = 'production_workflow_v1'
+LEGACY_LEAD_ID = 'lead_workflow_v1'
+LEAD_STAGE_PREFIX = 'lead-stage:'
 IMPORTED_ID = 'studio_ninja'
 LIMIT = 5
 JOB_TRIGGERS = (TriggerType.JOB_CREATED, TriggerType.QUOTE_ACCEPTED)
@@ -22,6 +24,36 @@ EXAMPLES = {
         ('job_complete', 'Completar el trabajo', 'Marcá el trabajo como listo después de entregar.', ActionType.CHANGE_STATUS, None),
     ]),
 }
+
+LEAD_EXAMPLES = {
+    'job_sessions_v1': [
+        ('aclarar_sesion', 'Aclarar la consulta', 'Preguntá qué tipo de sesión necesita, para quién y en qué fecha.'),
+        ('cotizar_sesion', 'Enviar propuesta de sesión', 'Compartí las opciones, el tiempo de sesión y lo que incluye la entrega.'),
+    ],
+    'job_production_v1': [
+        ('revisar_alcance', 'Revisar el alcance', 'Confirmá el objetivo, los entregables y cuándo los necesita el cliente.'),
+        ('cotizar_produccion', 'Enviar propuesta de producción', 'Compartí el alcance, el presupuesto y el calendario acordado.'),
+    ],
+}
+
+
+def lead_stage_id(catalog_id):
+    return LEGACY_LEAD_ID if catalog_id == BASE_ID else LEAD_STAGE_PREFIX + catalog_id
+
+
+def lead_stage_template(job_template, tenant_id, *, saved_templates=None):
+    if job_template.id == BASE_ID:
+        return LEAD_WORKFLOW(tenant_id)
+    template_id = lead_stage_id(job_template.id)
+    saved = _saved_override(template_id, tenant_id, saved_templates=saved_templates)
+    if saved and saved.trigger == TriggerType.LEAD_CREATED:
+        return saved
+    examples = LEAD_EXAMPLES.get(job_template.id, ())
+    return Workflow(id=template_id, name=job_template.name, description=job_template.description,
+                    trigger=TriggerType.LEAD_CREATED, is_template=True, steps=[
+                        Step(id=key, name=title, description=body, action_type=ActionType.CREATE_TASK)
+                        for key, title, body in examples
+                    ])
 
 
 def example_template(template_id, tenant_id=None):
@@ -81,3 +113,11 @@ def selected_id(job):
     if job.get('workflow_template_id'):
         return job['workflow_template_id']
     return IMPORTED_ID if job.get('studio_ninja_workflow') is not None else BASE_ID
+
+
+def lead_selected_id(lead):
+    return lead.get('workflow_template_id') or BASE_ID
+
+
+def event_type(catalog_id):
+    return {BASE_ID: 'Boda', 'job_sessions_v1': 'Sesión', 'job_production_v1': 'Producción'}.get(catalog_id, 'Trabajo')

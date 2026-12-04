@@ -39,13 +39,18 @@ class WorkflowEngine:
 
     def get_template(self, template_id: str, tenant_id=None) -> Optional[Workflow]:
         if self.store:
-            from .jobs import EXAMPLES, example_template
+            from .jobs import EXAMPLES, JOB_TRIGGERS, LEAD_STAGE_PREFIX, example_template, lead_stage_template
             from .templates import LEAD_WORKFLOW, PRODUCTION_WORKFLOW, _saas_tenant_id, _saved_override
             saved = _saved_override(template_id, tenant_id)
             if saved:
                 return saved
             if template_id in EXAMPLES:
                 return example_template(template_id, tenant_id)
+            if isinstance(template_id, str) and template_id.startswith(LEAD_STAGE_PREFIX):
+                parent = self.get_template(template_id.removeprefix(LEAD_STAGE_PREFIX), tenant_id)
+                if parent and parent.trigger in JOB_TRIGGERS:
+                    return lead_stage_template(parent, tenant_id)
+                return None
             if _saas_tenant_id(tenant_id):
                 defaults = {'lead_workflow_v1': LEAD_WORKFLOW, 'production_workflow_v1': PRODUCTION_WORKFLOW}
                 factory = defaults.get(template_id)

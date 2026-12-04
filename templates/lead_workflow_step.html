@@ -1,4 +1,4 @@
-<div class="workflow-step {% if step.status == 'done' %}done{% elif step.status == 'skipped' %}skipped{% endif %} {% if upcoming.step and step.id == upcoming.step.id %}is-next{% endif %}">
+<div class="workflow-step {% if step.status == 'done' %}done{% elif step.status == 'skipped' %}skipped{% endif %} {% if not step.locked and upcoming.step and step.id == upcoming.step.id %}is-next{% endif %}">
   <button class="workflow-check {% if step.status == 'done' %}done{% endif %}" type="button" onclick='triggerStep({{ step.id|tojson }}, {{ step.name|tojson }})' aria-label="Abrir paso: {{ step.name }}" {% if step.locked or step.status == 'skipped' %}disabled{% endif %}>
     {% if step.status == 'done' %}<svg fill="currentColor" viewBox="0 0 20 20"><path d="m4 10 4 4 8-8-1.4-1.4L8 11.2 5.4 8.6Z"/></svg>{% endif %}
   </button>

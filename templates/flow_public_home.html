@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="{% block description %}Flow CRM reúne consultas, proyectos, clientes, cotizaciones y pagos para estudios de fotografía y producción.{% endblock %}">
+  <title>{% block title %}Gestiona tus proyectos{% endblock %} · Flow CRM</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='flow-tokens.css', v='20261005-modern') }}">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    body { margin: 0; background: var(--flow-canvas); color: var(--flow-ink); font: 16px/1.65 var(--flow-font); }
+    a { color: var(--flow-blue-text); text-underline-offset: .18em; }
+    a:focus-visible { outline: 2px solid currentColor; outline-offset: 4px; }
+    .flow-public-wrap { width: min(100% - 48px, 960px); margin-inline: auto; }
+    .flow-public-header, .flow-public-hero { background: var(--flow-sidebar); color: var(--flow-surface); }
+    .flow-public-header .flow-public-wrap { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 24px; min-height: 76px; }
+    .flow-public-brand { display: inline-flex; align-items: center; min-height: 44px; }
+    .flow-public-brand img { display: block; width: 148px; height: auto; }
+    .flow-public-nav { display: flex; flex-wrap: wrap; gap: 0 20px; }
+    .flow-public-nav a { display: inline-flex; align-items: center; min-height: 44px; color: var(--flow-surface); font-size: 14px; }
+    .flow-public-nav [aria-current="page"] { font-weight: 750; }
+    .flow-public-hero { padding: 56px 0 68px; }
+    h1, h2 { line-height: 1.18; font-weight: 750; }
+    h1 { margin: 0 0 16px; font-size: clamp(2rem, 5vw, 3.25rem); letter-spacing: -.035em; text-wrap: balance; }
+    h2 { margin: 0 0 8px; font-size: 1.25rem; letter-spacing: -.015em; }
+    .flow-public-hero p { max-width: 58ch; margin: 0; color: var(--flow-sidebar-ink); font-size: 1.0625rem; }
+    .flow-public-primary { display: inline-flex; align-items: center; min-height: 44px; margin-top: 24px; padding: 8px 18px; border-radius: var(--sn-radius-sm); background: var(--flow-blue); color: #fff; font-weight: 750; text-decoration: none; }
+    .flow-public-primary:hover { background: var(--flow-blue-hover); }
+    .flow-public-features { padding-block: 40px 56px; }
+    .flow-public-features dl { margin: 0; }
+    .flow-public-features dl > div { display: grid; grid-template-columns: minmax(200px, 1fr) 2fr; align-items: baseline; gap: 16px; padding: 16px 0; border-bottom: 1px solid var(--flow-line); }
+    .flow-public-features dt { font-weight: 750; }
+    .flow-public-features dd { margin: 0; color: var(--flow-muted); }
+    .flow-public-policy { max-width: 760px; padding-block: 44px 64px; overflow-wrap: anywhere; }
+    .flow-public-policy h1 { font-size: clamp(2rem, 4vw, 2.75rem); }
+    .flow-public-policy h2 { margin-top: 28px; }
+    .flow-public-policy p { max-width: 72ch; margin: 0 0 12px; }
+    .flow-public-policy .flow-public-summary { color: var(--flow-muted); }
+    @media (max-width: 600px) {
+      .flow-public-wrap { width: calc(100% - 32px); }
+      .flow-public-header .flow-public-wrap { padding-block: 8px; }
+      .flow-public-hero { padding-block: 36px 44px; }
+      .flow-public-features { padding-block: 28px 40px; }
+      .flow-public-features dl > div { grid-template-columns: 1fr; gap: 2px; }
+      .flow-public-policy { padding-block: 32px 48px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="flow-public-header">
+    <div class="flow-public-wrap">
+      <a class="flow-public-brand" href="{{ url_for('flow_public_home') }}" aria-label="Inicio de Flow CRM">
+        <img src="{{ url_for('static', filename='logo-flow-crm-dark.png') }}" width="1232" height="247" alt="Flow CRM">
+      </a>
+      <nav class="flow-public-nav" aria-label="Navegación pública">
+        <a href="{{ url_for('flow_privacy') }}"{% if request.endpoint == 'flow_privacy' %} aria-current="page"{% endif %}>Política de privacidad</a>
+        <a href="{{ url_for('login_page') }}">Iniciar sesión</a>
+      </nav>
+    </div>
+  </header>
+  <main>
+    {% block public_content %}
+    <section class="flow-public-hero">
+      <div class="flow-public-wrap">
+        <h1>De la primera consulta a la entrega</h1>
+        <p>Flow CRM ayuda a estudios de fotografía y producción a organizar sus clientes, proyectos y cobros en un solo lugar.</p>
+        {% if signup_enabled|default(true) %}
+        <a class="flow-public-primary" href="{{ url_for('signup_page') }}">Crear cuenta</a>
+        {% endif %}
+      </div>
+    </section>
+    <section class="flow-public-wrap flow-public-features" aria-labelledby="flow-public-features-title">
+      <h2 id="flow-public-features-title">Qué puedes hacer en Flow</h2>
+      <dl>
+        <div><dt>Gestionar consultas y proyectos</dt><dd>Organiza contactos, fechas y pasos para bodas, sesiones y producciones.</dd></div>
+        <div><dt>Dar seguimiento a documentos y pagos</dt><dd>Prepara cotizaciones, contratos y facturas, y consulta el saldo de cada trabajo.</dd></div>
+        <div><dt>Enviar correos desde tu cuenta</dt><dd>Si conectas Gmail, puedes enviar mensajes de tus proyectos desde Flow con tu dirección autorizada.</dd></div>
+      </dl>
+    </section>
+    {% endblock %}
+  </main>
+</body>
+</html>

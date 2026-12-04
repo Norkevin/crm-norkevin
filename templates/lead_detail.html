@@ -98,16 +98,37 @@
 
   <div class="lead-workspace">
     <aside class="lead-workflow-panel" id="lead-workflow" data-workflow-live="steps" aria-labelledby="lead-workflow-title">
-      <div class="lead-section-heading"><div><h2 id="lead-workflow-title">Workflow</h2><p>{{ workflow_name }}</p></div><a class="lead-template-link" href="/workflow-editor?id=lead_workflow_v1">Editar plantilla ↗</a></div>
+      <div class="lead-section-heading">
+        <div><h2 id="lead-workflow-title">Workflow</h2><p>{{ workflow_name }}</p></div>
+        {% if lead_workflow_template_id %}<a class="lead-template-link" href="{{ url_for('workflow_editor', id=lead_workflow_template_id, stage='lead') }}">Editar plantilla ↗</a>{% endif %}
+      </div>
+      {% if lead_workflow_change_allowed and job_workflow_choices %}
+      {% set choices, _ = job_workflow_choices %}
+      {% if choices and (choices|length > 1 or lead_workflow_template_id not in choices) %}
+      <details class="lead-future-phase">
+        <summary>Cambiar workflow</summary>
+        <form class="form-group" onsubmit="changeLeadWorkflow(event)">
+          <label class="form-label" for="lead-active-workflow">Workflow del lead</label>
+          <select class="form-input" id="lead-active-workflow" name="workflow_template_id" required>
+            {% if lead_workflow_template_id not in choices %}<option value="" selected disabled>{{ workflow_name }} (archivado)</option>{% endif %}
+            {% for id, template in choices.items() %}
+            <option value="{{ id }}" {% if id == lead_workflow_template_id %}selected{% endif %}>{{ template.name }}</option>
+            {% endfor %}
+          </select>
+          <button class="sn-btn" type="submit">Aplicar workflow</button>
+        </form>
+      </details>
+      {% endif %}
+      {% endif %}
       {% if lead.astral_referral_at or lead.blocked_date_notice_attempted_at %}<p class="sn-muted">Recomendado a Astral por fecha no disponible. Los seguimientos de Norkevin están desactivados.</p>{% endif %}
       <div class="lead-workflow-card">
-        <div class="lead-phase-heading"><h3>Seguimiento</h3><span>{{ lead_steps|selectattr('status', 'equalto', 'done')|list|length }} de {{ lead_steps|length }} completados</span></div>
+        <div class="lead-phase-heading"><h3>Consulta</h3><span>{{ lead_steps|selectattr('status', 'equalto', 'done')|list|length }} de {{ lead_steps|length }} completados</span></div>
         <div class="workflow-steps">
           {% for step in lead_steps %}{% include 'lead_workflow_step.html' %}{% else %}<p class="sn-muted">Sin pasos de seguimiento.</p>{% endfor %}
         </div>
         {% if prod_steps %}
         <details class="lead-future-phase" {% if lead.status == 'Convertido' %}open{% endif %}>
-          <summary><span>Reserva y producción<small>Contrato, cuestionario y siguientes pasos</small></span><span>{{ prod_steps|length }} pasos</span></summary>
+          <summary><span>Trabajo<small>{{ 'Después de aceptar el lead' if not job_vinculado else 'Pasos después de la consulta' }}</small></span><span>{{ prod_steps|length }} pasos</span></summary>
           <div class="workflow-steps">{% for step in prod_steps %}{% include 'lead_workflow_step.html' %}{% endfor %}</div>
         </details>
         {% endif %}
@@ -547,13 +568,17 @@ const LEAD_DATE = {{ (lead.fecha_tentativa or '')|tojson }};
 const LEAD_LOCATION = {{ (lead.locacion or '')|tojson }};
 const COMPANY_NAME = {{ (current_tenant.name or 'CRM')|tojson }};
 const JOB_LINKED_ID = {{ (job_vinculado.id if job_vinculado else '')|tojson }};
-const LEAD_WORKFLOW_STEP_IDS = new Set({{ lead_steps|map(attribute='id')|list|tojson }});
+const LEAD_WORKFLOW_ACTIONS = new Map([
+  {% for step in lead_steps %}
+  [{{ step.id|tojson }}, {{ (step.action_type or '')|tojson }}],
+  {% endfor %}
+]);
 var EMAIL_TEMPLATES = {{ email_templates|tojson }};
 var STEP_TEMPLATE_MAP = {
-  {% for step in workflow_steps %}{{ step.id|tojson }}: {{ (step.email_template_id or '')|tojson }}{% if not loop.last %},{% endif %}
+  {% for step in lead_steps %}{{ step.id|tojson }}: {{ (step.email_template_id or '')|tojson }}{% if not loop.last %},{% endif %}
   {% endfor %}
 };
-let acceptJobMode = 'accept';
+let acceptJobStepId = '';
 let acceptJobBusy = false;
 
 function openModal(id) { document.getElementById(id).classList.add('open'); }
@@ -575,8 +600,8 @@ function createMultiOptionQuote() {
     })
     .catch(function() { flashToast('Error de red', 'error'); });
 }
-function openAcceptJobModal(mode) {
-  acceptJobMode = mode || 'accept';
+function openAcceptJobModal(mode, stepId) {
+  acceptJobStepId = mode === 'step' ? stepId || 'job_accepted' : '';
   acceptJobBusy = false;
   var button = document.getElementById('accept-job-confirm');
   if (button) {
@@ -594,6 +619,16 @@ document.addEventListener('DOMContentLoaded', function() {
     openLeadEdit();
   }
 });
+
+function changeLeadWorkflow(event) {
+  event.preventDefault();
+  var form = event.currentTarget;
+  var button = form.querySelector('button[type="submit"]');
+  button.disabled = true;
+  apiPost('/api/leads/' + encodeURIComponent(LEAD_ID) + '/workflow', Object.fromEntries(new FormData(form)))
+    .then(function() { location.reload(); })
+    .catch(function(error) { flashToast(error.message, 'error'); button.disabled = false; });
+}
 
 function saveLead(event) {
   event.preventDefault();
@@ -628,8 +663,8 @@ function confirmAcceptJob() {
     button.disabled = true;
     button.textContent = 'Moving to Jobs...';
   }
-  var request = acceptJobMode === 'step'
-    ? apiPost('/api/leads/' + LEAD_ID + '/trigger-step', { step_id: 'job_accepted', send_email: false })
+  var request = acceptJobStepId
+    ? apiPost('/api/leads/' + LEAD_ID + '/trigger-step', { step_id: acceptJobStepId, send_email: false })
     : apiPost('/api/leads/' + LEAD_ID + '/accept', {});
 
   request
@@ -662,12 +697,13 @@ function setLeadStepState(button, stepId, action) {
 }
 
 function triggerStep(stepId, stepName) {
-  if (stepId === 'job_accepted') {
-    openAcceptJobModal('step');
+  var action = LEAD_WORKFLOW_ACTIONS.get(stepId);
+  if (stepId === 'job_accepted' || action === 'link_job') {
+    openAcceptJobModal('step', stepId);
     return;
   }
 
-  if (!LEAD_WORKFLOW_STEP_IDS.has(stepId)) {
+  if (action === undefined) {
     if (!JOB_LINKED_ID) {
       flashToast('Primero completa Trabajo aceptado para crear el job', 'error');
       return;
@@ -682,7 +718,14 @@ function triggerStep(stepId, stepName) {
     return;
   }
 
-  openEmailModal({ stepId: stepId, templateId: STEP_TEMPLATE_MAP[stepId] || '' });
+  var templateId = STEP_TEMPLATE_MAP[stepId] || '';
+  if (templateId || action.startsWith('send_')) {
+    openEmailModal({ stepId: stepId, templateId: templateId });
+    return;
+  }
+  apiPost('/api/leads/' + LEAD_ID + '/trigger-step', { step_id: stepId, send_email: false })
+    .then(() => location.reload())
+    .catch(error => flashToast(error.message, 'error'));
 }
 
 function renderLeadTemplate(text) {

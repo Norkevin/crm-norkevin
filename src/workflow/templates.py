@@ -44,9 +44,9 @@ def _saved_override(workflow_id, tenant_id=None, *, saved_templates=None):
     return None
 
 
-def LEAD_WORKFLOW(tenant_id=None) -> Workflow:
+def LEAD_WORKFLOW(tenant_id=None, *, saved_templates=None) -> Workflow:
     """Workflow que se aplica cuando se crea un LEAD."""
-    override = _saved_override('lead_workflow_v1', tenant_id)
+    override = _saved_override('lead_workflow_v1', tenant_id, saved_templates=saved_templates)
     if override:
         return override
     workflow = Workflow(

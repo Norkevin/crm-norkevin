@@ -145,16 +145,26 @@
         </div>
         {% include '_job_manual_workflow_tasks.html' %}
         {% else %}
+        {% if lead_steps %}
+        <details class="lead-future-phase">
+          <summary>
+            <span>Consulta<small>{{ lead_workflow_name if lead_workflow_template_id is defined and lead_workflow_template_id != selected_workflow_id else 'Seguimiento previo a la reserva' }}</small></span>
+            <span>{{ lead_steps|length }} pasos</span>
+          </summary>
+          <div class="workflow-steps">{% for step in lead_steps %}{% with readonly=true %}{% include 'job_workflow_step.html' %}{% endwith %}{% endfor %}</div>
+          <div class="lead-workflow-footer"><a class="lead-template-link" href="{{ url_for('workflow_editor', id=lead_workflow_template_id|default(selected_workflow_id), stage='lead') }}">Editar etapa de consulta ↗</a></div>
+        </details>
+        {% endif %}
         {% if selected_workflow_id != 'production_workflow_v1' %}
-        <div class="lead-phase-heading"><h3>Pasos del trabajo</h3><span>{{ workflow_progress or 0 }}% completado</span></div>
+        <div class="lead-phase-heading"><h3>Trabajo</h3><span>{{ workflow_progress or 0 }}% completado</span></div>
         <div class="workflow-steps">
           {% for step in workflow_steps %}{% include 'job_workflow_step.html' %}
-          {% else %}<p class="sn-muted job-phase-empty">Este workflow aún no tiene pasos. <a href="{{ url_for('workflow_editor', id=selected_workflow_id) }}">Agregar pasos en el editor</a></p>{% endfor %}
+          {% else %}<p class="sn-muted job-phase-empty">Este workflow aún no tiene pasos. <a href="{{ url_for('workflow_editor', id=selected_workflow_id, stage='job') }}">Agregar pasos en el editor</a></p>{% endfor %}
         </div>
         {% include '_job_manual_workflow_tasks.html' %}
         {% else %}
         {% set delivery_ids = ['envio_galeria', 'pedir_review', 'google_comments', 'job_complete'] %}
-        <div class="lead-phase-heading"><h3>Producción</h3><span>{{ workflow_progress or 0 }}% completado</span></div>
+        <div class="lead-phase-heading"><h3>Trabajo</h3><span>{{ workflow_progress or 0 }}% completado</span></div>
         <div class="workflow-steps">
           <div class="workflow-step done"><div class="workflow-check done" aria-hidden="true"><svg fill="currentColor" viewBox="0 0 20 20"><path d="m4 10 4 4 8-8-1.4-1.4L8 11.2 5.4 8.6Z"/></svg></div><div><div class="workflow-step-name">Trabajo aceptado</div><div class="workflow-timing">Lead convertido en trabajo.</div></div></div>
           {% for step in workflow_steps if step.id not in delivery_ids and step.id != 'job_accepted' %}{% include 'job_workflow_step.html' %}{% endfor %}
@@ -178,15 +188,11 @@
           <div class="workflow-steps">{% for step in workflow_steps if step.id in delivery_ids %}{% include 'job_workflow_step.html' %}{% else %}<p class="sn-muted job-phase-empty">Sin pasos de entrega configurados.</p>{% endfor %}</div>
         </details>
         {% endif %}
-        {% if lead_steps %}
-        <details class="lead-future-phase">
-          <summary><span>Historial del lead<small>Seguimiento previo a la reserva</small></span><span>{{ lead_steps|length }} pasos</span></summary>
-          <div class="workflow-steps">{% for step in lead_steps %}{% with readonly=true %}{% include 'job_workflow_step.html' %}{% endwith %}{% endfor %}</div>
-          <div class="lead-workflow-footer"><a class="lead-template-link" href="/workflow-editor?id=lead_workflow_v1">Editar seguimiento del lead ↗</a></div>
-        </details>
         {% endif %}
-        {% endif %}
-        <div class="lead-workflow-footer"><a class="lead-template-link" href="/settings/email-templates">Plantillas de correo ↗</a></div>
+        <div class="lead-workflow-footer">
+          {% if selected_workflow_id != 'studio_ninja' %}<a class="lead-template-link" href="{{ url_for('workflow_editor', id=selected_workflow_id, stage='job') }}">Editar etapa de trabajo ↗</a>{% endif %}
+          <a class="lead-template-link" href="/settings/email-templates">Plantillas de correo ↗</a>
+        </div>
       </div>
       <div class="job-management"><button class="lead-text-button" type="button" onclick="archiveJob()">Archivar trabajo</button>{% if payments %}<button class="lead-text-button" type="button" onclick="openModal('delete-payments-modal')" title="Para bodas canceladas">Eliminar pagos</button>{% endif %}</div>
     </aside>
@@ -1134,7 +1140,7 @@ function openStepActions(event, stepId, stepName, status) {
     ['pending', 'queued', 'failed'].indexOf(status) !== -1 ? { label: 'Omitir este paso', action: function() { skipJobStep(stepId, stepName); } } : null,
     status === 'skipped' ? { label: 'Volver a incluir', action: function() { unskipJobStep(stepId, stepName); } } : null,
     { divider: true },
-    { label: 'Editar en Workflow Editor', href: {{ url_for('workflow_editor', id=selected_workflow_id)|tojson }} }
+    { label: 'Editar etapa de trabajo', href: {{ url_for('workflow_editor', id=selected_workflow_id, stage='job')|tojson }} }
   ]);
 }
 function changeJobWorkflow(event) {

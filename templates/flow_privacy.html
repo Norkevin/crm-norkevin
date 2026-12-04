@@ -1,0 +1,33 @@
+{% extends "flow_public_home.html" %}
+{% block title %}Política de privacidad{% endblock %}
+{% block description %}Conoce qué datos utiliza Flow CRM para gestionar tu cuenta y conectar el inicio de sesión con Google, Gmail y Google Calendar.{% endblock %}
+
+{% block public_content %}
+<article class="flow-public-wrap flow-public-policy" aria-labelledby="flow-privacy-title">
+  <h1 id="flow-privacy-title">Política de privacidad</h1>
+  <p class="flow-public-summary">Esta política describe cómo Flow CRM utiliza los datos necesarios para operar tu cuenta y las funciones que activas.</p>
+
+  <h2>Inicio de sesión con Google</h2>
+  <p>Cuando inicias sesión con Google, Flow recibe tu dirección de correo verificada y, cuando están disponibles, tu nombre y foto de perfil. Usamos estos datos para identificarte, iniciar tu sesión y mostrar tu perfil en el espacio de trabajo.</p>
+
+  <h2>Envío de correos con Gmail</h2>
+  <p>La conexión de Gmail se autoriza por separado en Configuración. El permiso de Gmail está limitado al envío de mensajes en tu nombre. Flow verifica tu dirección de envío y la utiliza para enviar mensajes que prepares o programes desde el CRM, como cotizaciones y avisos de pago.</p>
+  <p>Al enviar, compartimos con Gmail el remitente, el destinatario, el asunto y el contenido necesario para entregar el correo. Flow guarda las credenciales de acceso y renovación en el servidor, vinculadas al espacio de trabajo que autorizó la conexión. Las usa para mantener activo el envío hasta que se desconecte.</p>
+
+  <h2>Sincronización con Google Calendar</h2>
+  <p>Si conectas Google Calendar desde la configuración de Teams, Flow usa el permiso de eventos de Calendar para crear, consultar, actualizar y cancelar los eventos de Flow en el calendario de la cuenta autorizada. Flow consulta las respuestas a las invitaciones de esos eventos para reflejarlas en Teams.</p>
+  <p>Para sincronizar cada evento, Flow envía a Google la información necesaria, como el título, la fecha, el horario y la ubicación. Cuando invitas a alguien, Flow comparte su correo con Google Calendar, que le envía los detalles del evento y sus cambios. Flow guarda las credenciales de la conexión por separado para cada espacio de trabajo que la autoriza.</p>
+
+  <h2>Datos del espacio de trabajo</h2>
+  <p>Flow almacena los datos que registras en el CRM, como contactos, proyectos, fechas, documentos, pagos y comunicaciones. El historial de envíos muestra los mensajes creados en Flow y su estado. Cuando utilizas un servicio conectado, Flow intercambia con ese proveedor la información necesaria para realizar la función que elegiste.</p>
+
+  <h2>Desconexión y control de tus datos</h2>
+  <p>Puedes seleccionar <strong>Desconectar</strong> en Configuración para eliminar las credenciales de Gmail guardadas en Flow. Los registros del CRM y el historial de envíos se conservan. Para retirar el acceso de Flow a Gmail o Google Calendar, administra la autorización desde las <a href="https://myaccount.google.com/connections">conexiones de tu Cuenta de Google</a>.</p>
+  {% if flow_privacy_contact %}
+  <p>Para consultar esta política o solicitar acceso, corrección o eliminación de datos de tu cuenta, escribe a <a href="mailto:{{ flow_privacy_contact }}">{{ flow_privacy_contact }}</a>.</p>
+  {% endif %}
+
+  <h2>Uso de datos de Google</h2>
+  <p>Flow utiliza la información recibida de las API de Google para las funciones descritas aquí, de acuerdo con la <a href="https://developers.google.com/terms/api-services-user-data-policy?hl=es">Política de Datos de Usuario de los Servicios de API de Google</a>, incluidos sus requisitos de uso limitado.</p>
+</article>
+{% endblock %}

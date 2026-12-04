@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Plantillas de workflow · {{ current_tenant.name }} CRM{% endblock %}
 {% block header %}Plantillas de workflow{% endblock %}
-{% block subtitle %}Configura las secuencias automaticas que se disparan segun los eventos{% endblock %}
+{% block subtitle %}Configura cada recorrido desde la consulta hasta la entrega{% endblock %}
 
 {% block topbar_title %}Workflows{% endblock %}
 
@@ -11,26 +11,17 @@
 
 <div class="sn-page-head">
   <div>
-    <h1 class="sn-page-title">Plantillas de Workflow</h1>
-    <div class="sn-breadcrumbs">Define los pasos para tus consultas y cada tipo de trabajo.</div>
+    <h1 class="sn-page-title">Workflows</h1>
+    <div class="sn-breadcrumbs">Personaliza el recorrido de cada tipo de proyecto, desde la consulta hasta la entrega.</div>
   </div>
 </div>
 
 <div class="wfe-scope">
   <strong>Alcance de los cambios</strong>
-  <p>Esta plantilla es de tu cuenta: las modificaciones se reflejan en los trabajos vinculados y en los nuevos trabajos. El historial de acciones se conserva. Los correos ya preparados conservan su contenido; las cuotas existentes no cambian.</p>
+  <p>Los cambios se aplican a las consultas y los trabajos que usan este workflow. El historial y el contenido de los correos ya preparados se conservan.</p>
 </div>
 
-{% set trig = selected.trigger.value %}
-{% if 'lead' in trig %}
-  {% set rail_class = 'lead' %}{% set rail_label = 'LEAD' %}
-{% elif 'boda' in trig or 'wedding' in trig %}
-  {% set rail_class = 'wedding' %}{% set rail_label = 'BODA' %}
-{% elif trig in ['quote.accepted', 'quote.sent', 'contract.signed', 'invoice.paid'] %}
-  {% set rail_class = 'production' %}{% set rail_label = 'PRODUCTION' %}
-{% else %}
-  {% set rail_class = 'delivery' %}{% set rail_label = 'WORKFLOW' %}
-{% endif %}
+{% set step_offset = lead_stage_steps_count if selected_stage == 'job' else 0 %}
 
 <div class="wfe-layout">
 
@@ -39,45 +30,27 @@
        ============================================================ -->
   <aside class="sn-card white">
     <div class="sn-card-head">
-      <div class="sn-card-title">Trabajos <span class="sn-muted">{{ job_templates|length }}/{{ job_template_limit }}</span></div>
+      <div class="sn-card-title">Tipos de proyecto <span class="sn-muted">{{ job_templates|length }}/{{ job_template_limit }}</span></div>
       {% if job_templates|length < job_template_limit %}<button type="button" onclick="newTemplate()" class="sn-btn-link">+ Nuevo</button>{% endif %}
     </div>
     <div id="template-list">
       {% for id, t in job_templates.items() %}
       <a href="{{ url_for('workflow_editor', id=id) }}" data-template-id="{{ id }}" class="wfe-tpl-item {{ 'active' if id == selected_id else '' }}"{% if id == selected_id %} aria-current="page"{% endif %}>
         <div class="wfe-tpl-name">{{ t.name }}</div>
-        <div class="wfe-tpl-meta">{{ t.steps|length }} pasos{% if id == default_job_template_id %} · Predeterminado{% endif %}</div>
+        {% if id == default_job_template_id %}<div class="wfe-tpl-meta">Predeterminado</div>{% endif %}
       </a>
       {% endfor %}
       {% if archived_templates %}
-      <details class="wfe-archived">
+      <details class="wfe-archived"{% if selected_id not in job_templates %} open{% endif %}>
         <summary>Eliminados ({{ archived_templates|length }})</summary>
         {% for t in archived_templates %}<a class="wfe-tpl-item" href="{{ url_for('workflow_editor', id=t.id) }}">{{ t.name }}</a>{% endfor %}
       </details>
       {% endif %}
-      <h3 class="wfe-section-label">Consultas</h3>
-      {% for t in templates %}
-      <a href="{{ url_for('workflow_editor', id=t.id) }}" data-template-id="{{ t.id }}" class="wfe-tpl-item {{ 'active' if t.id == selected_id else '' }}"{% if t.id == selected_id %} aria-current="page"{% endif %}>
-        <div class="wfe-tpl-name">{{ t.name }}</div>
-        <div class="wfe-tpl-meta">{{ t.steps|length }} pasos</div>
-      </a>
-      {% endfor %}
     </div>
 
     <div class="wfe-divider"></div>
 
-    <h3 class="wfe-section-label">Conexión con clientes</h3>
-    <p class="sn-muted">{{ 'Elige esta plantilla al crear o editar un trabajo' if is_job_template else 'Cada consulta nueva usa el seguimiento de leads' }}. Puedes editar los pasos, sus plazos y los textos de correo.</p>
-    <p class="sn-muted">Los nuevos workflows preparan correos cada minuto al vencer su plazo. Revisa y aprueba el envío en <a href="/emails">Correos</a>. Los workflows antiguos conservan su ejecución manual.</p>
-    <a href="/settings/email-templates" class="sn-btn-link">Administrar plantillas de correo</a>
-
-    <div class="wfe-divider"></div>
-
     <h3 class="wfe-section-label">Acciones</h3>
-    <button type="button" onclick="saveTemplate({ reload: true })" class="sn-btn sn-btn-primary" style="width:100%;">
-      Guardar cambios
-    </button>
-    {% if is_job_template %}
     {% if selected_id not in job_templates %}
     <button type="button" onclick="setJobWorkflowPreference('restore')" class="sn-btn wfe-full-action">Restaurar workflow</button>
     {% elif selected_id != default_job_template_id %}
@@ -86,11 +59,15 @@
     {% if selected_id in job_templates and job_templates|length > 1 %}
     <button type="button" onclick="setJobWorkflowPreference('delete')" class="sn-btn wfe-full-action wfe-danger-btn">Eliminar workflow</button>
     {% endif %}
-    {% else %}
+    {% if selected_stage == 'lead' %}
     <button type="button" onclick="testWorkflow()" class="sn-btn wfe-full-action">
-      Probar con lead ficticio
+      Probar con consulta ficticia
     </button>
     {% endif %}
+
+    <div class="wfe-divider"></div>
+    <p class="sn-muted">Los correos programados quedan disponibles en <a href="/emails">Correos</a> cuando vence su plazo.</p>
+    <a href="/settings/email-templates" class="sn-btn-link">Administrar plantillas de correo</a>
   </aside>
 
   <!-- ============================================================
@@ -102,21 +79,32 @@
     <div class="sn-card white mb-4">
       <div class="wfe-header-row">
         <div style="flex:1;min-width:0;">
-          <h2 class="wfe-title">{{ selected.name }}</h2>
-          {% if selected.description %}<p class="sn-muted">{{ selected.description }}</p>{% endif %}
+          <h2 class="wfe-title">{{ workflow_name }}</h2>
+          {% if workflow_description %}<p class="sn-muted">{{ workflow_description }}</p>{% endif %}
           <div id="workflow-details" hidden>
             <label class="form-label" for="workflow-name">Nombre del workflow</label>
-            <input id="workflow-name" type="text" maxlength="80" value="{{ selected.name }}" class="form-input">
+            <input id="workflow-name" type="text" maxlength="80" value="{{ workflow_name }}" class="form-input">
             <label class="form-label" for="workflow-description">Descripción</label>
-            <input id="workflow-description" type="text" value="{{ selected.description }}" class="form-input">
+            <input id="workflow-description" type="text" value="{{ workflow_description }}" class="form-input">
+            <button type="button" onclick="saveTemplate({ reload: true })" class="sn-btn sn-btn-primary">Guardar cambios</button>
           </div>
         </div>
         <div class="wfe-header-meta">
           {% if selected_id == default_job_template_id %}<span class="sn-chip blue">Predeterminado</span>
-          {% elif is_job_template and selected_id not in job_templates %}<span class="sn-chip gray">Eliminado</span>{% endif %}
+          {% elif selected_id not in job_templates %}<span class="sn-chip gray">Eliminado</span>{% endif %}
           <button type="button" class="sn-btn sn-btn-sm" aria-controls="workflow-details" aria-expanded="false" onclick="editWorkflowDetails(this)">Editar workflow</button>
         </div>
       </div>
+      <nav class="sn-tabs wfe-stages" aria-label="Etapas del workflow">
+        {% for stage, label, count in [('lead', 'Consulta', lead_stage_steps_count), ('job', 'Trabajo', job_stage_steps_count)] %}
+        <a class="sn-tab{% if selected_stage == stage %} active{% endif %}"
+           href="{{ url_for('workflow_editor', id=selected_id, stage=stage) }}"
+           aria-label="{{ label }}, {{ count }} {{ 'paso' if count == 1 else 'pasos' }}"
+           {% if selected_stage == stage %}aria-current="step"{% endif %}>
+          {{ label }} <span class="sn-tab-count" aria-hidden="true">{{ count }}</span>
+        </a>
+        {% endfor %}
+      </nav>
     </div>
 
     <!-- Workflow Steps -->
@@ -125,7 +113,7 @@
       <div class="sn-card-head">
         <div class="sn-card-title">
           <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 7H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h4m6-12h4a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-4M8 12h8"/></svg>
-          Pasos del workflow
+          {{ 'Pasos de consulta' if selected_stage == 'lead' else 'Pasos del trabajo' }}
         </div>
         <button type="button" onclick="addStep()" class="sn-btn sn-btn-sm">
           <svg width="12" height="12" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 5v14m-7-7h14"/></svg>
@@ -135,7 +123,6 @@
 
       {% if selected.steps %}
       <div class="workflow-list">
-        <div class="workflow-rail {{ rail_class }}">{{ rail_label }}</div>
         <div class="workflow-steps" id="steps-container">
           {% set action_labels = {
             'send_email': 'Enviar correo',
@@ -163,7 +150,7 @@
 
             <div class="wfe-step-order">
               <div class="wfe-drag" title="Arrastra para reordenar">⋮⋮</div>
-              <div class="wfe-step-num">{{ loop.index }}</div>
+              <div class="wfe-step-num">{{ step_offset + loop.index }}</div>
               <div class="wfe-move-btns">
                 <button type="button" class="wfe-move-btn wfe-move-up" onclick="event.stopPropagation(); moveStep('{{ step.id }}', -1)" aria-label="Mover arriba" {{ 'disabled' if loop.first else '' }}>
                   <svg width="12" height="12" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 15l7-7 7 7"/></svg>
@@ -185,7 +172,7 @@
                   <svg width="11" height="11" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm1-12a1 1 0 10-2 0v4a1 1 0 00.293.707l2.828 2.829a1 1 0 101.415-1.415L11 9.586V6z" clip-rule="evenodd"/></svg>
                   {% if step.due_date.mode == 'manual' %}Manual{% else %}
                   {{ step.due_date.amount }} {{ {'minutes':'minutos','hours':'horas','days':'días','weeks':'semanas','months':'meses'}.get(step.due_date.unit, step.due_date.unit) }}
-                  {{ 'antes de' if step.due_date.relative_to == 'before_boda' else 'después de' }} {{ {'lead_created':'crear el lead','job_created':'crear el trabajo'}.get(step.due_date.relative_to, 'la boda') }}
+                  {{ 'antes de' if step.due_date.relative_to == 'before_boda' else 'después de' }} {{ {'lead_created':'recibir la consulta','job_created':'crear el trabajo'}.get(step.due_date.relative_to, 'el evento') }}
                   {% endif %}
                 </span>
               </div>
@@ -195,7 +182,7 @@
                 <div class="wfe-tpl-preview-head">
                   <svg width="11" height="11" fill="currentColor" viewBox="0 0 20 20"><path d="M2.94 6.5l6.493 6.493a1 1 0 001.414 0L17.34 6.5H14a1 1 0 110-2h5a1 1 0 011 1v5a1 1 0 11-2 0V7.66l-6.493 6.493a3 3 0 01-4.242 0L2.94 7.66V11a1 1 0 11-2 0V6a1 1 0 011-1h5a1 1 0 010 2H2.94z"/></svg>
                   <span>{{ linked_tpl.name }}</span>
-                  <a href="/settings/email-templates?edit={{ linked_tpl.id }}" target="_blank" rel="noopener" onclick="event.stopPropagation();" class="sn-btn-link" style="margin-left:auto;font-size:10.5px;">Editar plantilla &rarr;</a>
+                  <a href="/settings/email-templates?edit={{ linked_tpl.id }}" target="_blank" rel="noopener" onclick="event.stopPropagation();" class="sn-btn-link" style="margin-left:auto;">Editar plantilla &rarr;</a>
                 </div>
                 <div class="wfe-tpl-preview-subject">{{ linked_tpl.asunto or '' }}</div>
                 <div class="wfe-tpl-preview-body">{{ (linked_tpl.cuerpo or '')|truncate(160) }}</div>
@@ -220,7 +207,14 @@
       {% else %}
       <div class="wfe-empty">
         <svg width="40" height="40" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
-        <p>Todavía no hay pasos. Haz clic en "Agregar paso" para empezar.</p>
+        <p>Todavía no hay pasos en esta etapa. Usa «Agregar paso» para empezar.</p>
+      </div>
+      {% endif %}
+
+      {% if selected_stage == 'lead' %}
+      <div class="wfe-stage-transition">
+        <p class="sn-muted">Al convertir la consulta, el seguimiento continúa en la etapa Trabajo.</p>
+        <a class="sn-btn-link" href="{{ url_for('workflow_editor', id=selected_id, stage='job') }}">Ver pasos del trabajo</a>
       </div>
       {% endif %}
     </div>
@@ -254,7 +248,7 @@
           <label for="step-trigger-input" class="form-label">Contar el plazo desde</label>
           <select id="step-trigger-input" class="form-input">
             <option value="manual">Manual</option>
-            <option value="lead_created">Creación del lead</option>
+            <option value="lead_created">Creación de la consulta</option>
             <option value="job_created">Aceptación / creación del trabajo</option>
             <option value="before_boda">Antes del evento</option>
             <option value="after_boda">Después del evento</option>
@@ -304,7 +298,7 @@
             {% endfor %}
           </select>
           {% if not email_templates %}
-          <p class="sn-muted" style="font-size:11px;margin-top:6px;">No hay plantillas todavia. <a href="/settings/email-templates" class="sn-btn-link">Creá una</a>.</p>
+          <p class="sn-muted" style="margin-top:6px;">Todavía no tienes plantillas. <a href="/settings/email-templates" class="sn-btn-link">Crea una</a>.</p>
           {% endif %}
         </div>
       </div>
@@ -319,7 +313,7 @@
 
 <dialog id="new-workflow-dialog" class="wfe-dialog" aria-labelledby="new-workflow-title">
   <form onsubmit="createJobWorkflow(event)">
-    <h2 id="new-workflow-title" class="modal-title">Nuevo workflow de trabajo</h2>
+    <h2 id="new-workflow-title" class="modal-title">Nuevo workflow</h2>
     <label class="form-label" for="new-workflow-name">Nombre</label>
     <input class="form-input" name="name" id="new-workflow-name" placeholder="Por ejemplo, Eventos" maxlength="80" required autofocus>
     <p class="sn-muted" role="alert"></p>
@@ -339,7 +333,7 @@
   }
   .wfe-divider { height: 1px; background: var(--sn-line); margin: 14px 0; }
   .wfe-section-label {
-    font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em;
+    font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em;
     color: var(--sn-muted); margin: 0 0 8px;
   }
   .wfe-tpl-item {
@@ -351,24 +345,25 @@
   .wfe-tpl-item:hover { background: var(--sn-row); }
   .wfe-tpl-item.active { background: var(--sn-mint-soft); border-color: var(--sn-mint); }
   .wfe-tpl-name { font-size: 13px; font-weight: 600; color: var(--sn-ink); }
-  .wfe-tpl-meta { font-size: 10.5px; color: var(--sn-muted); margin-top: 2px; }
+  .wfe-tpl-meta { font-size: 12px; color: var(--sn-muted); margin-top: 2px; }
   .wfe-full-action { width: 100%; margin-top: 8px; }
   .wfe-dialog { width: min(420px, calc(100vw - 32px)); margin: auto; padding: 22px; border: 1px solid var(--sn-line); border-radius: var(--sn-radius-lg); background: var(--sn-white); color: var(--sn-ink); box-shadow: var(--sn-shadow-hover); }
   .wfe-dialog::backdrop { background: rgba(14, 23, 38, .54); }
   .wfe-dialog .sn-actions { justify-content: flex-end; margin-top: 16px; }
-  #template-list > .wfe-section-label, .wfe-archived { margin: 12px; }
+  .wfe-archived { margin: 12px; }
   .wfe-archived summary { min-height: 44px; padding-block: 11px; cursor: pointer; }
   .wfe-tpl-item:focus-visible { outline: 2px solid var(--flow-blue); outline-offset: -2px; }
-  .wfe-radio {
-    display: flex; align-items: center; gap: 8px;
-    font-size: 12px; color: var(--sn-ink); padding: 5px 2px; cursor: pointer;
-  }
-  .wfe-radio input { accent-color: var(--sn-green); width: 14px; height: 14px; }
   .wfe-header-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
   .wfe-header-meta { display: flex; flex-direction: column; gap: 6px; align-items: flex-end; }
   .wfe-title { margin: 0 0 4px; font-size: 18px; font-weight: 600; color: var(--sn-ink); }
   #workflow-details { margin-top: 12px; }
   #workflow-details .form-input + .form-label { margin-top: 10px; }
+  #workflow-details .sn-btn { margin-top: 12px; }
+  .workflow-editor-page .wfe-header-row { padding-bottom: 0; margin-bottom: 14px; border: 0; }
+  .wfe-stages .sn-tab:focus-visible { outline: 2px solid var(--flow-blue); outline-offset: -3px; }
+  .wfe-stage-transition { border-top: 1px solid var(--sn-line); padding-top: 12px; }
+  .wfe-stage-transition p { margin: 0; }
+  .wfe-stage-transition .sn-btn-link { display: inline-flex; align-items: center; min-height: 44px; }
 
   .wfe-step {
     background: #fff;
@@ -387,7 +382,7 @@
   .wfe-step.drag-over { border-color: var(--sn-green); background: var(--sn-mint-soft); }
   .wfe-step-order { text-align: center; }
   .wfe-drag { color: var(--sn-soft); font-size: 12px; cursor: grab; line-height: 1; }
-  .wfe-step-num { font-size: 10px; color: var(--sn-muted); font-weight: 600; font-variant-numeric: tabular-nums; margin-top: 2px; }
+  .wfe-step-num { font-size: 12px; color: var(--sn-muted); font-weight: 600; font-variant-numeric: tabular-nums; margin-top: 2px; }
   .wfe-move-btns { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; }
   .wfe-move-btn {
     width: 20px; height: 20px; margin: 0 auto;
@@ -398,8 +393,8 @@
   .wfe-move-btn:hover:not(:disabled) { background: var(--sn-row); color: var(--sn-ink); }
   .wfe-move-btn:disabled { opacity: .3; cursor: not-allowed; }
   .wfe-step-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .wfe-step-desc { margin: 3px 0 0; font-size: 11.5px; color: var(--sn-muted); }
-  .wfe-step-meta { display: flex; align-items: center; gap: 12px; margin-top: 5px; font-size: 10.5px; color: var(--sn-soft); }
+  .wfe-step-desc { margin: 3px 0 0; font-size: 13px; color: var(--sn-muted); }
+  .wfe-step-meta { display: flex; align-items: center; gap: 12px; margin-top: 5px; font-size: 12px; color: var(--sn-muted); }
   .wfe-meta-item { display: inline-flex; align-items: center; gap: 4px; }
   .wfe-danger-btn:hover { background: #FCE8E8; border-color: #f3c6c6; color: #B4232A; }
   .wfe-tpl-preview {
@@ -408,22 +403,20 @@
   }
   .wfe-tpl-preview-head {
     display: flex; align-items: center; gap: 6px;
-    font-size: 11px; font-weight: 600; color: var(--sn-ink);
+    font-size: 12px; font-weight: 600; color: var(--sn-ink);
   }
-  .wfe-tpl-preview-subject { margin-top: 4px; font-size: 11px; font-weight: 600; color: #41474e; }
+  .wfe-tpl-preview-subject { margin-top: 4px; font-size: 12px; font-weight: 600; color: var(--sn-ink); }
   .wfe-tpl-preview-body {
-    margin-top: 2px; font-size: 11px; color: var(--sn-muted);
+    margin-top: 2px; font-size: 12px; color: var(--sn-muted);
     white-space: pre-line; line-height: 1.4;
   }
   .wfe-tpl-missing {
     margin-top: 7px; padding: 6px 10px; border-radius: 8px;
-    background: #FDF1DC; color: #97620C; font-size: 11px; font-weight: 500;
+    background: #FDF1DC; color: #97620C; font-size: 12px; font-weight: 500;
   }
   .wfe-empty { text-align: center; padding: 48px 16px; color: var(--sn-muted); }
   .wfe-empty svg { margin: 0 auto 10px; color: var(--sn-line-dark); }
   .wfe-empty p { font-size: 13px; margin: 0; }
-  .workflow-rail.wedding { background: #E11D48; }
-
   @media (max-width: 900px) {
     .wfe-layout { grid-template-columns: 1fr; }
   }
@@ -438,6 +431,9 @@
 // WORKFLOW EDITOR
 // ============================================================
 const workflowData = {{ selected.to_dict() | tojson }};
+const workflowId = {{ selected_id | tojson }};
+const workflowStage = {{ selected_stage | tojson }};
+const stepOffset = {{ step_offset | tojson }};
 
 let editingStep = null;
 let draggedStepEl = null;
@@ -526,7 +522,7 @@ function renumberSteps() {
   const cards = Array.from(container.querySelectorAll('.wfe-step'));
   cards.forEach((card, i) => {
     const numEl = card.querySelector('.wfe-step-num');
-    if (numEl) numEl.textContent = i + 1;
+    if (numEl) numEl.textContent = stepOffset + i + 1;
     const upBtn = card.querySelector('.wfe-move-up');
     const downBtn = card.querySelector('.wfe-move-down');
     if (upBtn) upBtn.disabled = i === 0;
@@ -540,18 +536,19 @@ document.querySelectorAll('.wfe-step').forEach(card => {
 
 // Modal del editor
 function openStepEditor(step) {
+  const isJob = workflowStage === 'job';
   document.getElementById('step-editor-title').textContent = step ? 'Editar paso' : 'Nuevo paso';
   document.getElementById('step-id-input').value = step ? step.id : '';
   document.getElementById('step-name-input').value = step ? step.name : '';
   document.getElementById('step-desc-input').value = step ? step.description || '' : '';
-  document.getElementById('step-action-input').value = step ? step.action_type : (workflowData.trigger_type === 'job.created' ? 'create_task' : 'send_email');
+  document.getElementById('step-action-input').value = step ? step.action_type : (isJob ? 'create_task' : 'send_email');
   document.getElementById('step-template-input').value = step ? step.email_template_id || '' : '';
   const dueDate = step ? (step.due_date || {}) : {};
   document.getElementById('step-delay-amount').value = dueDate.amount || 0;
   document.getElementById('step-delay-unit').value = dueDate.unit === 'min' ? 'minutes' : (dueDate.unit || 'days');
   document.getElementById('step-trigger-input').value = step
-    ? (dueDate.mode === 'manual' ? 'manual' : dueDate.relative_to || 'lead_created')
-    : (workflowData.trigger_type === 'job.created' ? 'manual' : workflowData.id === 'production_workflow_v1' ? 'job_created' : 'lead_created');
+    ? (dueDate.mode === 'manual' ? 'manual' : dueDate.relative_to || (isJob ? 'job_created' : 'lead_created'))
+    : (isJob ? 'manual' : 'lead_created');
   document.getElementById('step-editor-modal').classList.add('open');
 }
 
@@ -633,8 +630,8 @@ function createJobWorkflow(event) {
 }
 
 function setJobWorkflowPreference(action) {
-  if (action === 'delete' && !confirm('¿Eliminar este workflow de la lista? Los trabajos que lo usan conservan sus pasos y su avance.')) return;
-  apiPost('/api/workflow/job-templates/' + encodeURIComponent(workflowData.id) + '/preferences', { action })
+  if (action === 'delete' && !confirm('¿Eliminar este workflow de la lista? Las consultas y los trabajos que lo usan conservan su avance.')) return;
+  apiPost('/api/workflow/job-templates/' + encodeURIComponent(workflowId) + '/preferences', { action })
     .then(data => {
       if (action === 'delete') location.assign('/workflow-editor?id=' + encodeURIComponent(data.default_job_workflow_id));
       else location.reload();
@@ -659,10 +656,10 @@ function saveTemplate(options) {
   }
   workflowData.name = name.value.trim();
   workflowData.description = document.getElementById('workflow-description').value.trim();
-  fetch('/api/workflow/template/' + workflowData.id, {
+  fetch('/api/workflow/template/' + encodeURIComponent(workflowId), {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(workflowData)
+    body: JSON.stringify({ ...workflowData, stage: workflowStage })
   })
   .then(r => r.json())
   .then(data => {
@@ -676,10 +673,10 @@ function saveTemplate(options) {
 }
 
 function testWorkflow() {
-  fetch('/api/workflow/test/' + workflowData.id, { method: 'POST' })
+  fetch('/api/workflow/test/' + encodeURIComponent(workflowId) + '?stage=lead', { method: 'POST' })
     .then(r => r.json())
     .then(data => {
-      if (data.ok) flashToast('Test disparado: revisa el historial', 'success');
+      if (data.ok) flashToast('Prueba creada. Revisa el historial.', 'success');
       else flashToast('Error: ' + data.error, 'error');
     });
 }

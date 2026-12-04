@@ -4,7 +4,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from src import gmail_delivery, saas
+from src import email_delivery, gmail_delivery, saas
 
 
 @pytest.mark.parametrize('google_email,verified,has_send,has_refresh', [
@@ -67,6 +67,18 @@ def test_gmail_oauth_binds_the_verified_mailbox_and_send_grant_to_the_workspace(
         assert gmail_delivery.connected_email(tenant_id).casefold() == owner_email
         assert gmail_delivery.is_connected(tenant_id)
         assert stat.S_IMODE((tmp_path / f'{tenant_id}.json').stat().st_mode) == 0o600
+
+        def deliver_gmail(to, subject, body, *, metadata, **kwargs):
+            assert metadata['tenant_id'] == tenant_id
+            return email_delivery.DeliveryResult(ok=True, provider='gmail', message_id='synthetic-email')
+
+        monkeypatch.setenv('DISABLE_OUTBOUND_EMAIL', '0')
+        monkeypatch.setenv('OUTBOUND_EMAIL_ENABLED', '1')
+        monkeypatch.setattr(email_delivery, '_send_gmail', deliver_gmail)
+        delivered = email_delivery.send_email('recipient@example.test', 'Prueba', 'Prueba de entrega',
+                                              metadata={'tenant_id': tenant_id})
+        assert delivered.ok and delivered.provider == 'gmail'
+
         gmail_delivery.save_token(dict(token, email='other-workspace@example.test'), tenant_id=tenant_id)
         assert not gmail_delivery.is_connected(tenant_id)
         assert not gmail_delivery.connected_email(tenant_id)

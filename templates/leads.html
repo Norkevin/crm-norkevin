@@ -192,6 +192,8 @@
           <input class="form-input" id="lead-date" name="fecha_tentativa" type="date">
         </div>
       </div>
+      {% from '_workflow_template_field.html' import workflow_template_field %}
+      {{ workflow_template_field('lead-workflow-template', job_workflow_choices, 'Al aceptar el lead, el trabajo sigue este workflow.') }}
       <div class="grid-2">
         <div class="form-group">
           <label class="form-label" for="lead-source">Origen del lead</label>
