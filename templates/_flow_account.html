@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}{% endblock %} · Flow CRM</title>
+  <link rel="preload" href="{{ url_for('static', filename='fonts/manrope-variable.ttf') }}" as="font" type="font/ttf" crossorigin>
+  <link rel="stylesheet" href="{{ url_for('static', filename='flow-tokens.css', v='20261005-modern') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='client-design.css', v='20261005-modern') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='flow-account.css', v='20261204') }}">
+</head>
+<body class="flow-client flow-login flow-account">
+  <main class="login-shell" aria-labelledby="account-title">
+    <div class="login-hero">
+      <img class="login-hero-logo" src="{{ url_for('static', filename='logo-flow-crm-dark.png') }}" width="1232" height="247" alt="Flow CRM">
+      <div class="flow-account-intro">
+        <p class="login-hero-title">{% block intro_title %}{% endblock %}</p>
+        <p class="login-hero-tag">{% block intro_text %}{% endblock %}</p>
+      </div>
+    </div>
+    <div class="login-panel">
+      <div class="login-card">
+        <h1 class="login-welcome" id="account-title">{{ self.title() }}</h1>
+        {% block content %}{% endblock %}
+      </div>
+    </div>
+  </main>
+</body>
+</html>

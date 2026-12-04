@@ -18,6 +18,8 @@ La identidad del espacio de trabajo se apoya en la marca Flow de mayor presencia
 
 Portal con saludo sans de 32 px, evento compacto, recorrido legible, siguiente acción real, documentos por pestañas y resumen de pagos. Login con una superficie dividida e integrada, marca y Google como único acceso. Calendario con controles agrupados y un botón de fecha accesible por día.
 
+Las pantallas nuevas de Flow reutilizan sus tokens, tipografía, marca y controles. El registro, la configuración inicial y la suscripción extienden la composición del inicio de sesión con el panel azul oscuro y el formulario claro.
+
 ## Fichas y herramientas internas
 
 Leads y trabajos comparten un encabezado de evento compacto, una columna de seguimiento y una hoja blanca para documentos y pagos. Las pestañas usan subrayado; los apartados internos usan separación sin volver a encerrar cada contenido. Omitir un paso es una acción secundaria. Los formularios y sus etiquetas siguen la misma escala y el mismo idioma.

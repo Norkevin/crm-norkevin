@@ -1,0 +1,214 @@
+.flow-account .login-shell {
+  background: var(--flow-surface);
+}
+
+.flow-account .login-hero-title {
+  font-size: 32px;
+  text-wrap: balance;
+}
+
+.flow-account .login-hero-tag {
+  color: var(--flow-sidebar-ink);
+  margin-bottom: 0;
+}
+
+.flow-account .login-card {
+  max-width: 448px;
+  min-width: 0;
+}
+
+.flow-account .login-panel {
+  padding-block: 36px;
+}
+
+.flow-account .login-welcome {
+  line-height: 1.2;
+}
+
+.flow-account .login-welcome-sub {
+  margin-bottom: 22px;
+}
+
+.flow-account a {
+  color: var(--flow-blue-text);
+  text-underline-offset: .2em;
+}
+
+.flow-account-form {
+  display: grid;
+  gap: 18px;
+}
+
+.flow-account-field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.flow-account-field label,
+.flow-account-options legend {
+  color: var(--flow-ink);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.flow-account-field :is(input, select) {
+  width: 100%;
+  min-height: var(--flow-control-height);
+  padding: 9px 12px;
+  border: 1px solid var(--flow-line-strong);
+  border-radius: var(--sn-radius-sm);
+  background: var(--flow-surface);
+  color: var(--flow-ink);
+  font-size: 16px;
+}
+
+.flow-account-field input::placeholder {
+  color: var(--flow-muted);
+  opacity: 1;
+}
+
+.flow-account-options {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.flow-account-options legend {
+  margin-bottom: 6px;
+  padding: 0;
+}
+
+.flow-account-option {
+  display: grid;
+  gap: 6px 10px;
+  padding: 11px 12px;
+  border: 1px solid var(--flow-line);
+  border-radius: var(--sn-radius-md);
+}
+
+label.flow-account-option {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  cursor: pointer;
+}
+
+label.flow-account-option:hover {
+  border-color: var(--flow-blue);
+}
+
+.flow-account-option:is(.is-selected, :has(input:checked)) {
+  border-color: var(--flow-blue);
+  background: var(--flow-blue-soft);
+}
+
+.flow-account-option input {
+  margin: 3px 0 0;
+  accent-color: var(--flow-blue);
+}
+
+.flow-account-option-heading {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 8px;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.flow-account-option-heading h2 {
+  margin: 0;
+  font: inherit;
+}
+
+.flow-account-price {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.flow-account-note {
+  display: block;
+  color: var(--flow-muted);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.flow-account-option .flow-account-note {
+  margin-top: 3px;
+}
+
+.flow-account .login-btn {
+  width: 100%;
+  min-height: 44px;
+  cursor: pointer;
+}
+
+.flow-account .flow-account-primary {
+  border-color: var(--flow-blue);
+  background: var(--flow-blue);
+  color: #fff;
+  font-weight: 700;
+}
+
+.flow-account .flow-account-primary:hover {
+  border-color: var(--flow-blue-hover);
+  background: var(--flow-blue-hover);
+}
+
+.flow-account .login-footer {
+  margin-top: 18px;
+}
+
+.flow-account .login-error,
+.flow-account-status {
+  margin: 0 0 16px;
+}
+
+.flow-account-status {
+  border-radius: var(--sn-radius-sm);
+  background: var(--flow-blue-soft);
+  padding: 10px 12px;
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.flow-account-status.is-active {
+  background: var(--flow-success-soft);
+  color: var(--flow-success);
+}
+
+.flow-account-plan-actions {
+  margin-top: 16px;
+}
+
+.flow-account-option .login-btn {
+  width: auto;
+  margin-top: 3px;
+  padding: 8px 12px;
+}
+
+@media (max-width: 760px) {
+  .flow-account .login-shell {
+    margin-block: 0;
+  }
+
+  .flow-account .login-hero {
+    padding: 18px 24px;
+  }
+
+  .flow-account .login-hero-logo {
+    margin-bottom: 0;
+  }
+
+  .flow-account-intro {
+    display: none;
+  }
+
+  .flow-account .login-panel {
+    padding: 24px 20px;
+  }
+}

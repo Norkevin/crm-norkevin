@@ -1,47 +1,63 @@
-<!doctype html>
-<html lang="es">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Tu plan · Flow</title>
-  <link rel="stylesheet" href="/static/flow-tokens.css?v=20261005-modern">
-  <style>
-    body{background:#f4f6f5;margin:0;color:#172522;font:16px/1.5 system-ui,sans-serif}main{max-width:820px;margin:4vh auto;padding:20px}.card{background:white;border:1px solid #dfe7e3;border-radius:18px;padding:clamp(22px,5vw,40px)}.plans{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:22px 0}.plan{border:1px solid #dfe7e3;border-radius:12px;padding:18px}.plan.selected{border-color:#28766b;background:#f1f8f6}.muted{color:#596d67}button{border:0;border-radius:9px;background:#216d62;color:white;padding:11px 14px;font:inherit;font-weight:700;cursor:pointer}.error,.notice{padding:12px;border-radius:9px;background:#fff2ef;color:#922d1d}.notice{background:#eef6f3;color:#245f52}form{margin:10px 0}@media(max-width:620px){.plans{grid-template-columns:1fr}main{padding:12px}}
-  </style>
-</head>
-<body><main><section class="card" aria-labelledby="title">
-  <p>Flow · Tu cuenta</p><h1 id="title">Tu plan</h1>
+{% extends "_flow_account.html" %}
+
+{% block title %}Tu plan{% endblock %}
+{% block intro_title %}Tu suscripción a Flow{% endblock %}
+{% block intro_text %}Consulta el estado de tu suscripción y el plan de tu estudio.{% endblock %}
+
+{% block content %}
   {% if account.status == 'trialing' and days_left > 0 %}
-    <p class="notice">Tienes {{ days_left }} días restantes de prueba. No se cobrará hasta que termine y confirmes un plan.</p>
+    <p class="flow-account-status">Tienes {{ days_left }} {{ 'día restante' if days_left == 1 else 'días restantes' }} de prueba. El cobro empieza cuando termine la prueba y confirmes un plan.</p>
   {% elif account.status == 'trialing' %}
-    <p class="error">Tu prueba terminó. Elige el plan que quieres activar.</p>
+    <p class="flow-account-status">Tu prueba terminó. Elige el plan que quieres activar.</p>
   {% elif account.status == 'active' %}
-    <p class="notice">Tu suscripción está activa en el plan {{ plans[account.plan].name }}.</p>
+    <p class="flow-account-status is-active">Tu suscripción está activa en el plan {{ plans[account.plan].name }}.</p>
   {% elif account.status == 'past_due' %}
-    <p class="error">Recurrente no pudo confirmar un cobro. Actualiza el método de pago en tu cuenta de Recurrente.</p>
+    <p class="login-error">Recurrente no pudo confirmar un cobro. Actualiza el método de pago en tu cuenta de Recurrente.</p>
   {% else %}
-    <p class="error">Tu suscripción está {{ account.status }}. Contacta a Flow para recuperar el acceso.</p>
+    <p class="login-error">Tu suscripción está {{ account.status }}. Contacta a Flow para recuperar el acceso.</p>
   {% endif %}
-  {% if request.args.get('checkout') == 'return' and account.status == 'trialing' %}<p class="muted">Estamos esperando la confirmación segura del pago. Recarga esta página en unos segundos.</p>{% endif %}
-  {% if request.args.get('error') == 'job_limit' %}<p class="error">Llegaste al límite de 20 trabajos activos. Elige Flow Studio para continuar.</p>{% endif %}
-  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  {% if request.args.get('checkout') == 'return' and account.status == 'trialing' %}
+    <p class="flow-account-status">Estamos esperando la confirmación del pago. Recarga esta página en unos segundos.</p>
+  {% endif %}
+  {% if request.args.get('error') == 'job_limit' %}
+    <p class="login-error" role="alert">Llegaste al límite de 20 trabajos activos. Puedes elegir Flow Studio para continuar.</p>
+  {% endif %}
+  {% if error %}<p class="login-error" role="alert">{{ error }}</p>{% endif %}
   {% if account.status == 'trialing' %}
-    <div class="plans">
+    <div class="flow-account-options">
       {% for key, plan in plans.items() %}
-      <article class="plan {{ 'selected' if account.plan == key }}">
-        <h2>{{ plan.name }}</h2><p><strong>US${{ '%.2f'|format(plan.price_cents / 100) }} / mes</strong></p>
-        <p class="muted">{{ 'Trabajos activos ilimitados' if not plan.active_job_limit else plan.active_job_limit ~ ' trabajos activos' }}<br>Una cuenta de acceso.</p>
-        {% if account.plan != key and not account.pending_plan %}
-        <form method="post" action="/cuenta/plan/seleccionar"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="plan" value="{{ key }}"><button type="submit">Elegir este plan</button></form>
-        {% endif %}
-      </article>
+        <article class="flow-account-option{% if account.plan == key %} is-selected{% endif %}">
+          <div>
+            <div class="flow-account-option-heading">
+              <h2>{{ plan.name }}</h2>
+              <span class="flow-account-price">US${{ '%.2f'|format(plan.price_cents / 100) }} al mes</span>
+            </div>
+            <span class="flow-account-note">{{ plan.active_job_limit ~ ' trabajos activos' if plan.active_job_limit else 'Trabajos activos ilimitados' }} y una cuenta de acceso.</span>
+          </div>
+          {% if account.plan == key %}
+            <span class="flow-account-note">Plan seleccionado</span>
+          {% elif not account.pending_plan %}
+            <form method="post" action="/cuenta/plan/seleccionar">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="plan" value="{{ key }}">
+              <button class="login-btn" type="submit">Elegir {{ plan.name }}</button>
+            </form>
+          {% endif %}
+        </article>
       {% endfor %}
     </div>
     {% if days_left == 0 %}
-      {% if billing_ready %}
-      <form method="post" action="/cuenta/plan/checkout"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit">Activar {{ plans[account.plan].name }} · US${{ '%.2f'|format(plans[account.plan].price_cents / 100) }} al mes</button></form>
-      {% else %}<p class="error">El cobro en línea todavía no está configurado. Contacta a Flow para activar tu plan.</p>{% endif %}
+      <div class="flow-account-plan-actions">
+        {% if billing_ready %}
+          <form method="post" action="/cuenta/plan/checkout">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button class="login-btn flow-account-primary" type="submit">Activar {{ plans[account.plan].name }} · US${{ '%.2f'|format(plans[account.plan].price_cents / 100) }} al mes</button>
+          </form>
+        {% else %}
+          <p class="login-error" role="alert">El cobro en línea todavía no está configurado. Contacta a Flow para activar tu plan.</p>
+        {% endif %}
+      </div>
     {% endif %}
   {% endif %}
-  <p class="muted"><a href="/dashboard">Volver a Flow</a></p>
-</section></main></body></html>
+  <p class="login-footer"><a href="{{ url_for('dashboard') }}">Volver a Flow</a></p>
+{% endblock %}
