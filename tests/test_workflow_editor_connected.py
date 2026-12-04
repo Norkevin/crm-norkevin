@@ -103,8 +103,8 @@ def test_workflow_editor_js_persists_step_edits_and_supports_real_actions():
     from pathlib import Path
 
     html = Path('templates/workflow_editor.html').read_text(encoding='utf-8')
-    assert "saveTemplate({ reload: true, message: 'Step guardado' })" in html
-    assert "saveTemplate({ reload: true, message: 'Step eliminado' })" in html
+    assert "saveTemplate({ reload: true, message: 'Paso guardado' })" in html
+    assert "saveTemplate({ reload: true, message: 'Paso eliminado' })" in html
     assert '<option value="send_contract">' in html
     assert '<option value="send_questionnaire">' in html
     assert '<option value="send_gallery">' in html

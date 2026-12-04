@@ -6068,14 +6068,15 @@ def _job_payment_summary(job, job_payments):
     }
 
 
-def _payment_receipt_variant(job, job_payments=None, *, today=None):
+def _event_has_passed(job, today=None):
     event_day = _parse_iso_day((job or {}).get('end_date')) or _parse_iso_day((job or {}).get('boda_date'))
     today = today or datetime.now(ZoneInfo('America/Guatemala')).date()
-    if not event_day or event_day >= today:
+    return bool(event_day and event_day < today)
+
+
+def _payment_receipt_variant(job, job_payments, *, today=None):
+    if not _event_has_passed(job, today):
         return 'standard'
-    if job_payments is None:
-        job_payments = (row for row in _visible_billable_payments(job.get('tenant_id'))
-                        if row.get('job_id') == job['id'])
     rows = [row for row in job_payments
             if row.get('tipo') != 'team_payment' and row.get('status') != 'Cancelado']
     if any(_row_paid_amount(row) > 0 for row in rows) and not any(_row_saldo_vivo(row) > 0 for row in rows):
@@ -12077,7 +12078,11 @@ def _invoice_send_email_text(pay, client, job, lead, host, *, emitir_token=False
     name = _client_name(client=client, lead=lead, job=job)
     tenant_id = (job or {}).get('tenant_id') or pay.get('tenant_id')
     if purpose == 'receipt':
-        variant = _payment_receipt_variant(job)
+        today = datetime.now(ZoneInfo('America/Guatemala')).date()
+        job_payments = ()
+        if _event_has_passed(job, today):
+            job_payments = (row for row in _visible_billable_payments(tenant_id) if row.get('job_id') == job['id'])
+        variant = _payment_receipt_variant(job, job_payments, today=today)
         template = next((tpl for tpl in filter_by_tenant(store.list('email_templates'), tenant_id)
                          if tpl.get('activo', True) and tpl.get('cuerpo')
                          and ' '.join((tpl.get('name') or '').casefold().split()) == 'pago recibido'), {}) if variant == 'standard' else {}
