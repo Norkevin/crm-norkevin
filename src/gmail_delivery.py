@@ -10,12 +10,13 @@ Flujo:
   2. Kevin pone GOOGLE_CLIENT_ID y GOOGLE_CLIENT_SECRET en su .env.
   3. Desde Settings > Email Settings, boton "Connect Gmail" -> /auth/google/start
      -> pantalla de consentimiento de Google -> /auth/google/callback
-     -> guardamos access_token + refresh_token en data/google_token.json.
+     -> guardamos access_token + refresh_token en el archivo de su cuenta.
   4. A partir de ahi, send_gmail() se usa automaticamente si hay un token
      valido (ver email_delivery.send_email()).
 """
 import json
 import os
+import tempfile
 import time
 import base64
 import uuid
@@ -50,6 +51,22 @@ def _current_tenant_id():
 
 def _project_root() -> Path:
     return Path(__file__).resolve().parents[1]
+
+
+def _sender_identity(tenant_id):
+    """Return the authorized mailbox and whether the workspace owns it."""
+    from .storage import store
+    from .tenant_brand_map import UnresolvedBrandError, resolve_brand
+
+    try:
+        return resolve_brand(tenant_id).sender_email.casefold(), False
+    except UnresolvedBrandError:
+        tenant = store.get('tenants', tenant_id) if tenant_id else None
+        if tenant and tenant.get('saas_managed') and tenant.get('active', True):
+            owner = (tenant.get('owner_user_email') or '').strip().casefold()
+            if owner and owner == (tenant.get('login_email') or '').strip().casefold():
+                return owner, True
+        return '', False
 
 
 def _token_path(tenant_id=None) -> Path:
@@ -91,7 +108,8 @@ def load_token(tenant_id=None):
     if path is None or not path.exists():
         return None
     try:
-        return json.loads(path.read_text(encoding='utf-8'))
+        token = json.loads(path.read_text(encoding='utf-8'))
+        return token if isinstance(token, dict) else None
     except Exception:
         return None
 
@@ -101,7 +119,14 @@ def save_token(data, tenant_id=None):
     if path is None:
         raise RuntimeError('No hay cuenta activa: no se puede guardar el token de Gmail')
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding='utf-8')
+    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False) as output:
+        temporary = Path(output.name)
+        try:
+            json.dump(data, output, indent=2, ensure_ascii=False)
+            output.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def disconnect(tenant_id=None):
@@ -110,14 +135,23 @@ def disconnect(tenant_id=None):
         path.unlink()
 
 
+def _connection_token(tenant_id=None):
+    tenant_id = tenant_id or _current_tenant_id()
+    token = load_token(tenant_id=tenant_id)
+    if not token or not token.get('refresh_token'):
+        return {}
+    expected, workspace_owned = _sender_identity(tenant_id)
+    if not expected or (workspace_owned and str(token.get('email') or '').casefold() != expected):
+        return {}
+    return token
+
+
 def is_connected(tenant_id=None):
-    tok = load_token(tenant_id=tenant_id)
-    return bool(tok and tok.get('refresh_token'))
+    return bool(_connection_token(tenant_id))
 
 
 def connected_email(tenant_id=None):
-    tok = load_token(tenant_id=tenant_id)
-    return (tok or {}).get('email', '')
+    return _connection_token(tenant_id).get('email', '')
 
 
 def build_authorization_url(redirect_uri, state):
@@ -130,6 +164,9 @@ def build_authorization_url(redirect_uri, state):
         'prompt': 'consent',
         'state': state,
     }
+    expected, workspace_owned = _sender_identity(_current_tenant_id())
+    if workspace_owned:
+        params['login_hint'] = expected
     return AUTH_URL + '?' + urlparse.urlencode(params)
 
 
@@ -147,6 +184,10 @@ def exchange_code_for_token(code, redirect_uri):
     Se guarda para el tenant de la sesion activa (resolver ambiente) --
     esto siempre corre dentro de un request autenticado (el connect flow
     exige estar logueado)."""
+    tenant_id = _current_tenant_id()
+    expected, workspace_owned = _sender_identity(tenant_id)
+    if not expected:
+        raise ValueError('No pudimos confirmar el correo autorizado de esta cuenta.')
     payload = _post_form(TOKEN_URL, {
         'code': code,
         'client_id': os.environ.get('GOOGLE_CLIENT_ID', ''),
@@ -154,9 +195,11 @@ def exchange_code_for_token(code, redirect_uri):
         'redirect_uri': redirect_uri,
         'grant_type': 'authorization_code',
     })
-    email = _fetch_email(payload.get('access_token', ''))
-    from src.tenant_brand_map import resolve_brand
-    if email.casefold() != resolve_brand(_current_tenant_id()).sender_email.casefold() or not payload.get('refresh_token'):
+    access_token = payload.get('access_token', '')
+    email = _fetch_email(access_token, require_verified=True) if workspace_owned else _fetch_email(access_token)
+    if workspace_owned and SCOPE not in (payload.get('scope') or '').split():
+        raise ValueError('Concede el permiso de Gmail para enviar correos y vuelve a conectar.')
+    if email.casefold() != expected or not payload.get('refresh_token'):
         raise ValueError('Conecta el Gmail de esta marca y concede el acceso continuo para enviar correos.')
     token = {
         'access_token': payload.get('access_token'),
@@ -164,11 +207,11 @@ def exchange_code_for_token(code, redirect_uri):
         'expires_at': time.time() + int(payload.get('expires_in', 3600)) - 60,
         'email': email,
     }
-    save_token(token)
+    save_token(token, tenant_id=tenant_id)
     return token
 
 
-def _fetch_email(access_token):
+def _fetch_email(access_token, *, require_verified=False):
     if not access_token:
         return ''
     req = urlrequest.Request(
@@ -178,7 +221,10 @@ def _fetch_email(access_token):
     try:
         with urlrequest.urlopen(req, timeout=15) as response:
             data = json.loads(response.read().decode('utf-8') or '{}')
-        return data.get('email', '')
+        if require_verified and not (data.get('verified_email') is True or data.get('email_verified') is True):
+            return ''
+        email = data.get('email')
+        return email.strip() if isinstance(email, str) else ''
     except Exception:
         return ''
 
@@ -209,9 +255,13 @@ def send_gmail(to_email, subject, body, *, from_name='Flow CRM', tenant_id=None,
 
     Devuelve (ok, message_id_or_error).
     """
+    tenant_id = tenant_id or _current_tenant_id()
     token = load_token(tenant_id=tenant_id)
     if not token or not token.get('refresh_token'):
         return False, 'Gmail no esta conectado para esta cuenta. Ve a Settings > Email Settings.'
+    expected, _ = _sender_identity(tenant_id)
+    if not expected or str(token.get('email') or '').casefold() != expected:
+        return False, 'El Gmail conectado no corresponde al correo de esta cuenta.'
 
     try:
         token = _refresh_if_needed(token, tenant_id=tenant_id)
