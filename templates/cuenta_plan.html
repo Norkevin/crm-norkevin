@@ -47,6 +47,13 @@
   </div>
 {% endmacro %}
 
+{% macro receipt_actions(intent_id, label) %}
+  <div class="flow-account-receipt-actions">
+    <a class="login-btn" href="{{ url_for('flow_billing_receipt_page', intent_id=intent_id) }}">{{ label }}</a>
+    <a class="login-btn" href="{{ url_for('flow_billing_receipt_pdf', intent_id=intent_id) }}" download>Descargar PDF</a>
+  </div>
+{% endmacro %}
+
 {% block content %}
   {% if job_limit %}
     <p class="login-error" role="alert">
@@ -158,13 +165,13 @@
   {% if latest_receipt %}
     <section class="flow-account-plan-summary" aria-labelledby="last-payment">
       <h2 id="last-payment">Último pago</h2>
-      <a class="login-btn flow-account-payment-link" href="{{ url_for('flow_billing_receipt_page', intent_id=latest_receipt.intent_id) }}">Ver comprobante</a>
+      {{ receipt_actions(latest_receipt.intent_id, 'Ver comprobante') }}
     </section>
   {% endif %}
   {% if has_demo_receipt %}
     <section class="flow-account-plan-summary" aria-labelledby="demo-payment">
       <h2 id="demo-payment">Renovación de prueba</h2>
-      <a class="login-btn flow-account-payment-link" href="{{ url_for('flow_billing_receipt_page', intent_id='prueba') }}">Ver comprobante de prueba</a>
+      {{ receipt_actions('prueba', 'Ver comprobante de prueba') }}
     </section>
   {% endif %}
 {% endblock %}

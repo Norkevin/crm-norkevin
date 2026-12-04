@@ -3817,6 +3817,15 @@ def account_plan_page():
 
 @app.route('/cuenta/plan/comprobantes/<intent_id>')
 def flow_billing_receipt_page(intent_id):
+    return _render_flow_billing_receipt(intent_id)
+
+
+@app.route('/cuenta/plan/comprobantes/<intent_id>/pdf')
+def flow_billing_receipt_pdf(intent_id):
+    return _render_flow_billing_receipt(intent_id, as_pdf=True)
+
+
+def _render_flow_billing_receipt(intent_id, *, as_pdf=False):
     is_demo = intent_id == 'prueba'
     if is_demo:
         receipt = saas.demo_billing_receipt(getattr(g, 'flow_account', None))
@@ -3825,10 +3834,27 @@ def flow_billing_receipt_page(intent_id):
     if not receipt:
         abort(404)
     paid_at = datetime.fromisoformat(receipt['paid_at']).astimezone(ZoneInfo('America/Guatemala'))
-    return render_template(
-        'cuenta_plan_comprobante.html', receipt=receipt, is_demo=is_demo, plan_name=saas.PLANS[receipt['plan']]['name'],
-        payment_day=paid_at.date().isoformat(), payment_date=_format_date_es(paid_at.date(), weekday=False),
-    ), 200, {'Cache-Control': 'private, no-store'}
+    period = 'anual' if receipt['billing_interval'] == 'year' else 'mensual'
+    dollars, cents = divmod(receipt['amount_cents'], 100)
+    document = {
+        'is_demo': is_demo,
+        'title': 'Comprobante de prueba' if is_demo else 'Comprobante de pago',
+        'status': 'Renovación simulada sin cargo real' if is_demo else 'Pago confirmado',
+        'amount': f'US${dollars:,}.{cents:02d}',
+        'plan': f"{saas.PLANS[receipt['plan']]['name']} · {period}",
+        'date_label': 'Fecha de la prueba' if is_demo else 'Fecha de pago',
+        'payment_day': paid_at.date().isoformat(),
+        'payment_date': _format_date_es(paid_at.date(), weekday=False),
+        'number': receipt['receipt_number'],
+    }
+    headers = {'Cache-Control': 'private, no-store'}
+    if as_pdf:
+        from flask import Response
+        from src.pdf_flow_receipt import render_flow_receipt_pdf
+
+        headers['Content-Disposition'] = f'attachment; filename="comprobante-flow-{intent_id}.pdf"'
+        return Response(render_flow_receipt_pdf(document), mimetype='application/pdf', headers=headers)
+    return render_template('cuenta_plan_comprobante.html', document=document), 200, headers
 
 
 def _render_account_plan(account, *, error=None, status=200, discount_code=None, interval='month'):

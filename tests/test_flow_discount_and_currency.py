@@ -171,17 +171,20 @@ def test_annual_renewal_receipt_uses_the_confirmed_charge(flask_app, monkeypatch
     renewal_url = '/cuenta/plan/comprobantes/in_receipt_renewal'
     assert client.get(renewal_url).status_code == 302
     sign_in(account)
-    assert renewal_url in client.get('/cuenta/plan').get_data(as_text=True)
+    plan = client.get('/cuenta/plan').get_data(as_text=True)
+    assert renewal_url in plan and renewal_url + '/pdf' in plan
     receipt = client.get(renewal_url)
     body = receipt.get_data(as_text=True)
     assert receipt.status_code == 200 and 'no-store' in receipt.headers['Cache-Control']
     assert all(label in body for label in ('US$100.00', '9991-4053', 'Flow · anual', '4 de diciembre de 2027'))
     assert 'FLOW27' not in body and 'US$50.00' not in body
+    assert client.get(renewal_url + '/pdf').data.startswith(b'%PDF-')
     assert 'US$50.00' in client.get('/cuenta/plan/comprobantes/in_receipt_initial').get_data(as_text=True)
 
     other, _ = saas.register_trial('sin-comprobantes@example.test', 'Otro espacio')
     sign_in(other)
     assert client.get(renewal_url).status_code == 404
+    assert client.get(renewal_url + '/pdf').status_code == 404
 
 
 def test_demo_receipt_is_available_only_to_the_configured_trial(flask_app):
@@ -198,18 +201,24 @@ def test_demo_receipt_is_available_only_to_the_configured_trial(flask_app):
     client = flask_app.test_client()
     url = '/cuenta/plan/comprobantes/prueba'
     assert client.get(url).status_code == 302
+    assert client.get(url + '/pdf').status_code == 302
 
     for account, expected in ((other, 404), (owner, 200)):
         with client.session_transaction() as session:
             session.update(logged_in=True, tenant_id=account['tenant_id'], user_email=account['email'])
         plan = client.get('/cuenta/plan').get_data(as_text=True)
-        assert ('Ver comprobante de prueba' in plan) == (expected == 200)
+        assert ('Ver comprobante de prueba' in plan and url + '/pdf' in plan) == (expected == 200)
         response = client.get(url)
         assert response.status_code == expected
+        pdf = client.get(url + '/pdf')
+        assert pdf.status_code == expected
 
     receipt = response.get_data(as_text=True)
     assert all(value in receipt for value in ('US$100.00', '9991-4053', 'Renovación simulada sin cargo real'))
     assert 'FLOW27' not in receipt and 'Pago confirmado' not in receipt
     assert 'no-store' in response.headers['Cache-Control']
+    assert pdf.mimetype == 'application/pdf' and pdf.data.startswith(b'%PDF-')
+    assert 'attachment' in pdf.headers['Content-Disposition']
+    assert 'private, no-store' == pdf.headers['Cache-Control']
     assert saas.billing_receipt(tenant_id) is None
     assert saas.account_for_tenant(tenant_id)['status'] == 'trialing'
