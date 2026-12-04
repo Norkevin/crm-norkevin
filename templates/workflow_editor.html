@@ -12,7 +12,7 @@
 <div class="sn-page-head">
   <div>
     <h1 class="sn-page-title">Plantillas de Workflow</h1>
-    <div class="sn-breadcrumbs">Secuencias automaticas que se disparan segun cada evento.</div>
+    <div class="sn-breadcrumbs">Define los pasos para tus consultas y cada tipo de trabajo.</div>
   </div>
 </div>
 
@@ -39,24 +39,35 @@
        ============================================================ -->
   <aside class="sn-card white">
     <div class="sn-card-head">
-      <div class="sn-card-title" style="font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:var(--sn-muted);">Plantillas</div>
-      <button type="button" onclick="newTemplate()" class="sn-btn-link" style="font-size:12px;">+ Nuevo</button>
+      <div class="sn-card-title">Trabajos <span class="sn-muted">{{ job_templates|length }}/{{ job_template_limit }}</span></div>
+      {% if job_templates|length < job_template_limit %}<button type="button" onclick="newTemplate()" class="sn-btn-link">+ Nuevo</button>{% endif %}
     </div>
     <div id="template-list">
-      {% for t in templates %}
-      <button type="button" onclick="selectTemplate('{{ t.id }}')"
-              data-template-id="{{ t.id }}"
-              class="wfe-tpl-item {{ 'active' if t.id == selected_id else '' }}">
+      {% for id, t in job_templates.items() %}
+      <a href="{{ url_for('workflow_editor', id=id) }}" data-template-id="{{ id }}" class="wfe-tpl-item {{ 'active' if id == selected_id else '' }}"{% if id == selected_id %} aria-current="page"{% endif %}>
         <div class="wfe-tpl-name">{{ t.name }}</div>
-        <div class="wfe-tpl-meta">{{ t.steps|length }} pasos &middot; {{ t.trigger_type }}</div>
-      </button>
+        <div class="wfe-tpl-meta">{{ t.steps|length }} pasos{% if id == default_job_template_id %} · Predeterminado{% endif %}</div>
+      </a>
+      {% endfor %}
+      {% if archived_templates %}
+      <details class="wfe-archived">
+        <summary>Archivados ({{ archived_templates|length }})</summary>
+        {% for t in archived_templates %}<a class="wfe-tpl-item" href="{{ url_for('workflow_editor', id=t.id) }}">{{ t.name }}</a>{% endfor %}
+      </details>
+      {% endif %}
+      <h3 class="wfe-section-label">Consultas</h3>
+      {% for t in templates %}
+      <a href="{{ url_for('workflow_editor', id=t.id) }}" data-template-id="{{ t.id }}" class="wfe-tpl-item {{ 'active' if t.id == selected_id else '' }}"{% if t.id == selected_id %} aria-current="page"{% endif %}>
+        <div class="wfe-tpl-name">{{ t.name }}</div>
+        <div class="wfe-tpl-meta">{{ t.steps|length }} pasos</div>
+      </a>
       {% endfor %}
     </div>
 
     <div class="wfe-divider"></div>
 
     <h3 class="wfe-section-label">Conexión con clientes</h3>
-    <p class="sn-muted">{{ 'Nuevos leads' if selected.id == 'lead_workflow_v1' else 'Al aceptar la cotización' if selected.id == 'production_workflow_v1' else 'Plantilla manual' }}. {% if current_tenant.saas_managed %}Puedes editar los pasos, sus plazos y los textos de correo.{% else %}Cada paso usa el email y el plazo configurados aquí.{% endif %}</p>
+    <p class="sn-muted">{{ 'Elige esta plantilla al crear o editar un trabajo' if is_job_template else 'Cada consulta nueva usa el seguimiento de leads' }}. Puedes editar los pasos, sus plazos y los textos de correo.</p>
     <p class="sn-muted">Los nuevos workflows preparan correos cada minuto al vencer su plazo. Revisa y aprueba el envío en <a href="/emails">Correos</a>. Los workflows antiguos conservan su ejecución manual.</p>
     <a href="/settings/email-templates" class="sn-btn-link">Administrar plantillas de correo</a>
 
@@ -66,9 +77,20 @@
     <button type="button" onclick="saveTemplate()" class="sn-btn sn-btn-primary" style="width:100%;">
       Guardar cambios
     </button>
-    <button type="button" onclick="testWorkflow()" class="sn-btn" style="width:100%;margin-top:8px;">
+    {% if is_job_template %}
+    {% if selected_id not in job_templates %}
+    <button type="button" onclick="setJobWorkflowPreference('restore')" class="sn-btn wfe-full-action">Restaurar workflow</button>
+    {% elif selected_id != default_job_template_id %}
+    <button type="button" onclick="setJobWorkflowPreference('default')" class="sn-btn wfe-full-action">Usar como predeterminado</button>
+    {% endif %}
+    {% if selected_id in job_templates and selected_id != 'production_workflow_v1' %}
+    <button type="button" onclick="setJobWorkflowPreference('archive')" class="sn-btn wfe-full-action">Archivar workflow</button>
+    {% endif %}
+    {% else %}
+    <button type="button" onclick="testWorkflow()" class="sn-btn wfe-full-action">
       Probar con lead ficticio
     </button>
+    {% endif %}
   </aside>
 
   <!-- ============================================================
@@ -85,8 +107,8 @@
                  class="wfe-desc-input" placeholder="Descripcion del workflow...">
         </div>
         <div class="wfe-header-meta">
-          <span class="sn-chip gray">ID: {{ selected.id }}</span>
-          <span class="sn-chip blue">{{ selected.trigger_type }}</span>
+          {% if selected_id == default_job_template_id %}<span class="sn-chip blue">Predeterminado</span>
+          {% elif is_job_template and selected_id not in job_templates %}<span class="sn-chip gray">Archivado</span>{% endif %}
         </div>
       </div>
     </div>
@@ -228,8 +250,8 @@
             <option value="manual">Manual</option>
             <option value="lead_created">Creación del lead</option>
             <option value="job_created">Aceptación / creación del trabajo</option>
-            <option value="before_boda">Antes de la boda</option>
-            <option value="after_boda">Después de la boda</option>
+            <option value="before_boda">Antes del evento</option>
+            <option value="after_boda">Después del evento</option>
           </select>
         </div>
 
@@ -289,6 +311,19 @@
   </div>
 </div>
 
+<dialog id="new-workflow-dialog" class="wfe-dialog" aria-labelledby="new-workflow-title">
+  <form onsubmit="createJobWorkflow(event)">
+    <h2 id="new-workflow-title" class="modal-title">Nuevo workflow de trabajo</h2>
+    <label class="form-label" for="new-workflow-name">Nombre</label>
+    <input class="form-input" name="name" id="new-workflow-name" placeholder="Por ejemplo, Eventos" maxlength="80" required autofocus>
+    <p class="sn-muted" role="alert"></p>
+    <div class="sn-actions">
+      <button class="sn-btn" type="button" onclick="this.closest('dialog').close()">Cancelar</button>
+      <button class="sn-btn sn-btn-primary" type="submit">Crear workflow</button>
+    </div>
+  </form>
+</dialog>
+
 <style>
   .wfe-layout {
     display: grid;
@@ -311,6 +346,13 @@
   .wfe-tpl-item.active { background: var(--sn-mint-soft); border-color: var(--sn-mint); }
   .wfe-tpl-name { font-size: 13px; font-weight: 600; color: var(--sn-ink); }
   .wfe-tpl-meta { font-size: 10.5px; color: var(--sn-muted); margin-top: 2px; }
+  .wfe-full-action { width: 100%; margin-top: 8px; }
+  .wfe-dialog { width: min(420px, calc(100vw - 32px)); margin: auto; padding: 22px; border: 1px solid var(--sn-line); border-radius: var(--sn-radius-lg); background: var(--sn-white); color: var(--sn-ink); box-shadow: var(--sn-shadow-hover); }
+  .wfe-dialog::backdrop { background: rgba(14, 23, 38, .54); }
+  .wfe-dialog .sn-actions { justify-content: flex-end; margin-top: 16px; }
+  #template-list > .wfe-section-label, .wfe-archived { margin: 12px; }
+  .wfe-archived summary { min-height: 44px; padding-block: 11px; cursor: pointer; }
+  .wfe-tpl-item:focus-visible { outline: 2px solid var(--flow-blue); outline-offset: -2px; }
   .wfe-radio {
     display: flex; align-items: center; gap: 8px;
     font-size: 12px; color: var(--sn-ink); padding: 5px 2px; cursor: pointer;
@@ -399,10 +441,6 @@ let editingStep = null;
 let draggedStepEl = null;
 
 // Seleccionar template
-function selectTemplate(id) {
-  window.location.href = `/workflow-editor?id=${id}`;
-}
-
 // Seleccionar step para ver/editar
 function selectStep(stepId) {
   editingStep = workflowData.steps.find(s => s.id === stepId);
@@ -504,14 +542,14 @@ function openStepEditor(step) {
   document.getElementById('step-id-input').value = step ? step.id : '';
   document.getElementById('step-name-input').value = step ? step.name : '';
   document.getElementById('step-desc-input').value = step ? step.description || '' : '';
-  document.getElementById('step-action-input').value = step ? step.action_type : 'send_email';
+  document.getElementById('step-action-input').value = step ? step.action_type : (workflowData.trigger_type === 'job.created' ? 'create_task' : 'send_email');
   document.getElementById('step-template-input').value = step ? step.email_template_id || '' : '';
   const dueDate = step ? (step.due_date || {}) : {};
   document.getElementById('step-delay-amount').value = dueDate.amount || 0;
   document.getElementById('step-delay-unit').value = dueDate.unit === 'min' ? 'minutes' : (dueDate.unit || 'days');
   document.getElementById('step-trigger-input').value = step
     ? (dueDate.mode === 'manual' ? 'manual' : dueDate.relative_to || 'lead_created')
-    : (workflowData.id === 'production_workflow_v1' ? 'job_created' : 'lead_created');
+    : (workflowData.trigger_type === 'job.created' ? 'manual' : workflowData.id === 'production_workflow_v1' ? 'job_created' : 'lead_created');
   document.getElementById('step-editor-modal').classList.add('open');
 }
 
@@ -566,23 +604,36 @@ function addStep() {
 }
 
 function newTemplate() {
-  const name = prompt('Nombre del template:');
-  if (!name) return;
+  document.getElementById('new-workflow-dialog').showModal();
+}
+
+function createJobWorkflow(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const name = new FormData(form).get('name').trim();
+  const button = form.querySelector('[type="submit"]');
+  button.disabled = true;
   fetch('/api/workflow/template', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: name })
+    body: JSON.stringify({ name: name, trigger_type: 'job.created' })
   })
   .then(r => r.json())
   .then(data => {
     if (data.ok) {
-      flashToast('Template creado', 'success');
-      setTimeout(() => window.location.href = '/workflow-editor?id=' + data.template_id, 400);
+      window.location.assign('/workflow-editor?id=' + encodeURIComponent(data.template_id));
     } else {
-      flashToast('Error: ' + data.error, 'error');
+      form.querySelector('[role="alert"]').textContent = data.error;
+      button.disabled = false;
     }
   })
-  .catch(() => flashToast('Error de red', 'error'));
+  .catch(() => { form.querySelector('[role="alert"]').textContent = 'No pudimos crear el workflow.'; button.disabled = false; });
+}
+
+function setJobWorkflowPreference(action) {
+  apiPost('/api/workflow/job-templates/' + encodeURIComponent(workflowData.id) + '/preferences', { action })
+    .then(() => location.reload())
+    .catch(error => flashToast(error.message, 'error'));
 }
 
 function saveTemplate(options) {

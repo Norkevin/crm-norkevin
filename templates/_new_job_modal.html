@@ -16,7 +16,7 @@
       </div>
       <div class="form-group">
         <label class="form-label" for="job-nombre">Nombre del trabajo *</label>
-        <input class="form-input" id="job-nombre" name="nombre" required placeholder="Nombre de la boda">
+        <input class="form-input" id="job-nombre" name="nombre" required placeholder="Por ejemplo, Sesión de retratos">
       </div>
       <div class="grid-2">
         <div class="form-group">
@@ -28,6 +28,17 @@
           <input class="form-input" id="job-type" name="type" value="Boda">
         </div>
       </div>
+      {% if job_workflow_choices %}
+      {% set choices, default_id = job_workflow_choices %}
+      <div class="form-group">
+        <label class="form-label" for="job-workflow-template">Workflow</label>
+        <select class="form-input" id="job-workflow-template" name="workflow_template_id">
+          {% for id, workflow in choices.items() %}
+          <option value="{{ id }}" {% if id == default_id %}selected{% endif %}>{{ workflow.name }}{% if id == default_id %} · Predeterminado{% endif %}</option>
+          {% endfor %}
+        </select>
+      </div>
+      {% endif %}
       <div class="form-group">
         <label class="form-label" for="job-location">Lugar</label>
         <input class="form-input" id="job-location" name="location" placeholder="Lugar del evento">

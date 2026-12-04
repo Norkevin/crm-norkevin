@@ -22,7 +22,7 @@ def _tenant_template_id(tenant_id, template_id):
     return f'{tenant_id}-{template_id}' if tenant_id else template_id
 
 
-def _saved_override(workflow_id, tenant_id=None):
+def _saved_override(workflow_id, tenant_id=None, *, saved_templates=None):
     """Si el Workflow Editor guardo una edicion para este workflow, la
     devuelve. Si no, None (se usa el template por defecto hardcodeado).
     Se consulta aqui -- en el punto donde se CONSTRUYE el template -- para
@@ -32,8 +32,9 @@ def _saved_override(workflow_id, tenant_id=None):
     try:
         from ..storage import store
         tenant_id = tenant_id or store.current_tenant_id()
-        saved = (store.get_tenant_dict('workflow_templates', tenant_id).get(workflow_id)
-                 if tenant_id else None)
+        if saved_templates is None:
+            saved_templates = store.get_tenant_dict('workflow_templates', tenant_id) if tenant_id else {}
+        saved = saved_templates.get(workflow_id)
         if not saved and not _saas_tenant_id(tenant_id):
             saved = store.get_dict('workflow_templates').get(workflow_id)
         if saved:
@@ -104,14 +105,14 @@ def LEAD_WORKFLOW(tenant_id=None) -> Workflow:
     return workflow
 
 
-def PRODUCTION_WORKFLOW(tenant_id=None) -> Workflow:
+def PRODUCTION_WORKFLOW(tenant_id=None, *, saved_templates=None) -> Workflow:
     """Workflow que se aplica cuando se ACEPTA el quote (lead -> job)."""
-    override = _saved_override('production_workflow_v1', tenant_id)
+    override = _saved_override('production_workflow_v1', tenant_id, saved_templates=saved_templates)
     if override:
         return override
     workflow = Workflow(
         id='production_workflow_v1',
-        name='Produccion',
+        name='Bodas',
         description='Workflow completo desde aceptar el quote hasta despues de la boda',
         trigger=TriggerType.QUOTE_ACCEPTED,
         is_template=True,
@@ -176,7 +177,6 @@ def PRODUCTION_WORKFLOW(tenant_id=None) -> Workflow:
     )
 
     if _saas_tenant_id(tenant_id):
-        workflow.name = 'De reserva a entrega'
         workflow.description = 'Confirma el trabajo, reúne los detalles y entrega la galería.'
         names = {
             'job_accepted': ('Crear el trabajo', 'Comienza el trabajo desde la propuesta aceptada.'),

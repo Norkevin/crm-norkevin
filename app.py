@@ -28,7 +28,8 @@ from collections import defaultdict
 import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__)))
 from src.workflow import WorkflowEngine, LEAD_WORKFLOW, PRODUCTION_WORKFLOW
-from src.workflow.models import StepStatus, WorkflowStatus, TriggerType
+from src.workflow import jobs as job_workflows
+from src.workflow.models import ActionType, StepStatus, WorkflowStatus, TriggerType
 from src.storage import store, log_security_event, TenantMismatchError, _lock_for_path
 from src import currencies, flow_tutorials, saas
 from src import public_links, public_tokens, quote_numbering
@@ -334,7 +335,7 @@ def trigger_workflow_for_quote_accepted(lead_id, lead_name, job_id=None, tenant_
     pasar el tenant_id del job/lead ya conocido en el call site."""
     job_id = job_id or ('job-' + lead_id)
     return workflow_engine.start_workflow(
-        workflow=PRODUCTION_WORKFLOW(tenant_id),
+        workflow=_job_workflow_template(get_job(job_id) or {}, tenant_id),
         subject_type='job',
         subject_id=job_id,
         subject_name=lead_name,
@@ -664,6 +665,34 @@ def _workflow_for_record(factory, tenant_id):
     return g.list_workflows[key]
 
 
+def _job_workflow_template(job, tenant_id=None):
+    tenant_id = tenant_id or job.get('tenant_id') or get_current_tenant_id()
+    key = job_workflows.selected_id(job)
+    if key in (job_workflows.BASE_ID, job_workflows.IMPORTED_ID):
+        return _workflow_for_record(PRODUCTION_WORKFLOW, tenant_id)
+    cache = getattr(g, 'list_workflows', None) if has_request_context() else None
+    cache_key = (tenant_id, key)
+    if cache is not None and cache_key in cache:
+        return cache[cache_key]
+    template = workflow_engine.get_template(key, tenant_id) or PRODUCTION_WORKFLOW(tenant_id)
+    if cache is not None:
+        cache[cache_key] = template
+    return template
+
+
+def _job_workflow_choices(tenant_id=None, *, prime_list_cache=False):
+    tenant_id = tenant_id or get_current_tenant_id()
+    if prime_list_cache:
+        saved = store.get_tenant_dict('workflow_templates', tenant_id=tenant_id) if tenant_id else {}
+        catalog = job_workflows.catalog(tenant_id, saved_templates=saved)
+        g.list_workflows[(PRODUCTION_WORKFLOW, tenant_id)] = catalog[job_workflows.BASE_ID]
+        g.list_workflows.update({(tenant_id, key): template for key, template in catalog.items()})
+        choices = job_workflows.choices(tenant_id, templates=catalog, saved_templates=saved)
+    else:
+        choices = job_workflows.choices(tenant_id)
+    return choices, job_workflows.default_id(tenant_id, choices)
+
+
 def _workflow_templates():
     if has_request_context() and hasattr(g, 'workflow_templates'):
         return g.workflow_templates
@@ -853,7 +882,8 @@ def _sync_imported_job_delivery(job, step_id, mail):
     for task in job.get('manual_workflow_tasks') or []:
         if task.get('step_id') == step_id:task['status'] = step['status']
     pending = next((s for s in job['studio_ninja_workflow'] if s['status'] not in ('done','skipped') and s.get('source_stage') != 'LEAD'), None)
-    job['next_task'] = pending['name'] if pending else 'Sin pasos pendientes'
+    if job_workflows.selected_id(job) == job_workflows.IMPORTED_ID:
+        job['next_task'] = pending['name'] if pending else 'Sin pasos pendientes'
     upsert_job(job)
 
 
@@ -977,7 +1007,7 @@ def _complete_job_workflow_step(job, step_id, result_message=None, mail_id=None)
     if not step_id:
         return {'completed': False}
 
-    if job.get('studio_ninja_workflow') is not None:
+    if job_workflows.selected_id(job) == job_workflows.IMPORTED_ID:
         step = next((s for s in job['studio_ninja_workflow'] if s['id'] == step_id), None)
         if not step:return {'completed': False, 'warning': 'Paso importado no encontrado'}
         mail = (store.get('pending_emails', mail_id) or store.get('mail_log', mail_id)) if mail_id else None
@@ -988,25 +1018,12 @@ def _complete_job_workflow_step(job, step_id, result_message=None, mail_id=None)
         _sync_imported_job_delivery(job, step_id, mail)
         return {'completed': step['status'] == 'done', 'queued': step['status'] == 'queued'}
 
-    tmpl = PRODUCTION_WORKFLOW(job.get('tenant_id'))
+    tmpl = _job_workflow_template(job)
     step = next((s for s in tmpl.steps if s.id == step_id), None)
     if not step:
         return {'completed': False, 'warning': 'Step no encontrado'}
 
-    instances = _workflow_instances_seguras(subject_type='job', subject_id=job.get('id'), tenant_id=job.get('tenant_id'))
-    if not instances:
-        instance = workflow_engine.start_workflow(
-            workflow=PRODUCTION_WORKFLOW(),
-            subject_type='job',
-            subject_id=job.get('id'),
-            subject_name=job.get('nombre', 'Job'),
-            trigger_event='job.created',
-            auto_execute_first=False,
-            tenant_id=job.get('tenant_id'),
-        )
-        instances = [instance]
-
-    instance = instances[0]
+    instance = _get_or_create_job_workflow_instance(job)
     if result_message and not mail_id and step.action_type.value.startswith('send_'):
         return {'completed': False, 'warning': 'Documento preparado; envío no confirmado'}
     if mail_id:
@@ -1820,7 +1837,7 @@ def _canonical_clients(clients=None, *, jobs=None):
     return list(by_key.values())
 
 
-def _ensure_job_for_lead(lead, client_id, quote=None, status='Confirmado'):
+def _ensure_job_for_lead(lead, client_id, quote=None, status='Confirmado', *, workflow_template_id=None):
     import uuid
     tenant_id = lead.get('tenant_id') or get_current_tenant_id()
     today = datetime.now().isoformat()[:10]
@@ -1868,6 +1885,7 @@ def _ensure_job_for_lead(lead, client_id, quote=None, status='Confirmado'):
         'boda_date': lead.get('fecha_tentativa') or '',
         'status': status,
         'workflow_progress': 12 if status == 'Confirmado' else 0,
+        'workflow_template_id': workflow_template_id or job_workflows.default_id(tenant_id),
         # Antes hardcodeado a 'ASTRAL WEDDINGS' sin importar el tenant real
         # -- causaba que un job de CUALQUIER empresa quedara marcado como
         # Astral. Ahora se resuelve por la identidad canonica del tenant_id
@@ -2080,9 +2098,9 @@ def _accept_quote_for_existing_job(quote):
 
 
 def _ensure_production_workflow_for_job(lead, job):
-    existing = _workflow_instances_seguras(subject_type='job', subject_id=job['id'], tenant_id=job.get('tenant_id') or lead.get('tenant_id'))
+    existing = _job_workflow_instance(job, tenant_id=job.get('tenant_id') or lead.get('tenant_id'))
     if existing:
-        return existing[0].id, False
+        return existing.id, False
     instance = trigger_workflow_for_quote_accepted(
         lead.get('id'), job.get('nombre') or lead.get('nombre', 'Job'), job['id'],
         tenant_id=job.get('tenant_id') or lead.get('tenant_id'),
@@ -2106,14 +2124,15 @@ def _complete_original_lead_workflow(lead, job):
 
 
 def _activate_job_workflow_start(job):
-    instance = _workflow_instance_for('job', job.get('id', ''), tenant_id=job.get('tenant_id'))
-    if not instance:
+    instance = _job_workflow_instance(job)
+    steps = _job_workflow_template(job).steps
+    if not instance or not any(step.id == 'job_accepted' for step in steps):
         return
 
     instance.step_states['job_accepted'] = StepStatus.DONE
     instance.step_results['job_accepted'] = 'Lead converted into job'
     next_step = next(
-        (step for step in PRODUCTION_WORKFLOW().steps
+        (step for step in steps
          if step.id != 'job_accepted' and instance.step_states.get(step.id) not in (StepStatus.DONE, StepStatus.SKIPPED)),
         None,
     )
@@ -2122,7 +2141,7 @@ def _activate_job_workflow_start(job):
     workflow_engine._save_to_storage()
 
 
-def _convert_lead_to_job(lead, quote=None, status='Confirmado', create_payments=True):
+def _convert_lead_to_job(lead, quote=None, status='Confirmado', create_payments=True, *, workflow_template_id=None):
     """Conversion lead -> job, EXACTAMENTE UNA VEZ por lead.
 
     Envoltorio de exclusion mutua sobre `_convert_lead_to_job_unlocked()`.
@@ -2152,7 +2171,7 @@ def _convert_lead_to_job(lead, quote=None, status='Confirmado', create_payments=
     if not lead_id:
         # Sin lead_id no hay identidad de conversion que registrar.
         return _convert_lead_to_job_unlocked(
-            lead, quote=quote, status=status, create_payments=create_payments)
+            lead, quote=quote, status=status, create_payments=create_payments, workflow_template_id=workflow_template_id)
 
     rol, job_id_ganador = conversion_registry.claim(tenant_id, lead_id)
 
@@ -2162,7 +2181,7 @@ def _convert_lead_to_job(lead, quote=None, status='Confirmado', create_payments=
         logger.info('Conversion concurrente para lead %s: se devuelve el job '
                     'ganador %s sin crear uno nuevo.', lead_id, job_id_ganador)
         return _convert_lead_to_job_unlocked(
-            lead, quote=quote, status=status, create_payments=create_payments)
+            lead, quote=quote, status=status, create_payments=create_payments, workflow_template_id=workflow_template_id)
 
     if rol == 'timeout':
         # El ganador reclamo y nunca publico (murio). Se sigue por el
@@ -2170,12 +2189,12 @@ def _convert_lead_to_job(lead, quote=None, status='Confirmado', create_payments=
         log_security_event('CONVERSION_CLAIM_TIMEOUT', tabla='jobs',
                            registro=lead_id, cuenta_activa=tenant_id)
         return _convert_lead_to_job_unlocked(
-            lead, quote=quote, status=status, create_payments=create_payments)
+            lead, quote=quote, status=status, create_payments=create_payments, workflow_template_id=workflow_template_id)
 
     # rol == 'winner'
     try:
         result = _convert_lead_to_job_unlocked(
-            lead, quote=quote, status=status, create_payments=create_payments)
+            lead, quote=quote, status=status, create_payments=create_payments, workflow_template_id=workflow_template_id)
     except Exception:
         # Sin esto, una conversion fallida dejaria la clave reclamada para
         # siempre y ningun reintento futuro podria volver a intentarla.
@@ -2186,11 +2205,12 @@ def _convert_lead_to_job(lead, quote=None, status='Confirmado', create_payments=
     return result
 
 
-def _convert_lead_to_job_unlocked(lead, quote=None, status='Confirmado', create_payments=True):
+def _convert_lead_to_job_unlocked(lead, quote=None, status='Confirmado', create_payments=True, *, workflow_template_id=None):
     """Cuerpo real de la conversion. NO llamar directo desde una ruta:
     usar `_convert_lead_to_job()`, que agrega la exclusion mutua."""
     client, client_created = _ensure_client_for_lead(lead)
-    job, job_created = _ensure_job_for_lead(lead, client['id'], quote=quote, status=status)
+    job, job_created = _ensure_job_for_lead(lead, client['id'], quote=quote, status=status,
+                                           workflow_template_id=workflow_template_id)
     if job.get('client_id') and job.get('client_id') != client['id']:
         job_client = get_client(job['client_id'])
         if job_client:
@@ -2696,6 +2716,16 @@ def _workflow_instance_for(subject_type, subject_id, job_ids_cache=None, lead_id
     return instances[0] if instances else None
 
 
+def _job_workflow_instance(job, job_ids_cache=None, lead_ids_cache=None, tenant_id=None):
+    template_id = job_workflows.selected_id(job)
+    if template_id == job_workflows.IMPORTED_ID:
+        return None
+    instances = _workflow_instances_seguras(subject_type='job', subject_id=job.get('id'),
+                                             job_ids_cache=job_ids_cache, lead_ids_cache=lead_ids_cache,
+                                             tenant_id=tenant_id or job.get('tenant_id'))
+    return next((instance for instance in instances if instance.workflow_id == template_id), None)
+
+
 def _workflow_time_labels(steps, instance):
     """Stored naive workflow dates use the server clock; display Guatemala time."""
     for step in steps:
@@ -2803,11 +2833,11 @@ def _step_scheduled_for_job(step, trigger_at, boda_date):
 
 def compute_workflow_steps_for_job(job, job_ids_cache=None, lead_ids_cache=None, tenant_id=None):
     from datetime import datetime, timedelta
-    if job.get("studio_ninja_workflow") is not None:
+    if job_workflows.selected_id(job) == job_workflows.IMPORTED_ID:
         steps = [dict(_imported_job_step_config(job, step), schedule_basis='calendar', display_name="Boda" if "\nBoda\n" in (step.get("source_details") or "") else step["name"]) for step in job["studio_ninja_workflow"]]
         progress = round(sum(s["status"] in ("done", "skipped") for s in steps) * 100 / len(steps)) if steps else 0
         return steps, progress, job.get("studio_ninja_workflow_name") or "Studio Ninja"
-    tmpl = _workflow_for_record(PRODUCTION_WORKFLOW, tenant_id or job.get("tenant_id"))
+    tmpl = _job_workflow_template(job, tenant_id)
     try:
         trigger_at = datetime.fromisoformat(job['created'].replace('Z', '+00:00')).replace(tzinfo=None)
     except Exception:
@@ -2818,7 +2848,7 @@ def compute_workflow_steps_for_job(job, job_ids_cache=None, lead_ids_cache=None,
             boda_date = datetime.strptime(job['boda_date'], '%Y-%m-%d')
         except ValueError:
             boda_date = None
-    instance = _workflow_instance_for('job', job.get('id', ''), job_ids_cache=job_ids_cache, lead_ids_cache=lead_ids_cache, tenant_id=tenant_id)
+    instance = _job_workflow_instance(job, job_ids_cache, lead_ids_cache, tenant_id)
     if instance:
         trigger_at = instance.trigger_at.replace(tzinfo=None)
     state_map = getattr(instance, 'step_states', {}) if instance else {}
@@ -6117,6 +6147,7 @@ def jobs_list():
     # ofrecerle otro dia antes de que avance mas).
     other_jobs_by_date = defaultdict(list)
     _load_workflow_list_templates()
+    workflow_choices = _job_workflow_choices(prime_list_cache=True)
     for j in jobs:
         if j.get('boda_date') and j.get('status') not in ('Archivado',):
             other_jobs_by_date[j['boda_date']].append(j)
@@ -6179,7 +6210,8 @@ def jobs_list():
             j.update(next_task='Completado' if j.get('coverage_completed') else 'Asignar o revisar equipo en Teams', workflow_progress=100 if j.get('coverage_completed') else 0, pago_label='Incluido en el trabajo principal', pago_tone='muted')
     jobs.sort(key=_job_orden_relevancia)
     all_clients = sorted(clients.values(), key=lambda c: (c.get('first_name') or '').lower())
-    return render_template('jobs.html', jobs=jobs, all_clients=all_clients)
+    return render_template('jobs.html', jobs=jobs, all_clients=all_clients,
+                           job_workflow_choices=workflow_choices)
 
 
 @app.route('/jobs/<job_id>/source-document/<document_id>')
@@ -6314,6 +6346,8 @@ def job_detail(job_id):
     # vez de los 3 campos fijos, y ofrece el selector de rol.
     job_clientes = _job_clients(job)
     roles_disponibles = [(r, ETIQUETA_ROL.get(r, r)) for r in ROLES_JOB_CLIENT]
+    job_workflow_options, _ = _job_workflow_choices(job.get('tenant_id'))
+    selected_workflow_id = job_workflows.selected_id(job)
 
     return render_template('job_detail.html',
                           meetings=meetings_for_lead(store, (lead or {}).get('id')),
@@ -6332,6 +6366,8 @@ def job_detail(job_id):
                           workflow_steps=workflow_steps,
                           workflow_progress=workflow_progress,
                           workflow_name=workflow_name,
+                          selected_workflow_id=selected_workflow_id,
+                          job_workflow_options=job_workflow_options,
                           client=client,
                           secondary_client=secondary_client,
                           planner_client=planner_client,
@@ -6439,7 +6475,7 @@ def api_job_trigger_step(job_id):
 
     data = request.get_json() or {}
     step_id = data.get('step_id', '')
-    step = next((s for s in PRODUCTION_WORKFLOW().steps if s.id == step_id), None)
+    step = next((s for s in _job_workflow_template(job).steps if s.id == step_id), None)
     if step and step.action_type.value.startswith('send_'):
         return api_job_production_step(job_id)
     result = _complete_job_workflow_step(job, step_id)
@@ -7136,7 +7172,6 @@ def settings():
     return render_template('settings.html',
                           flow_tutorials_available=bool(getattr(g, 'flow_account', None) and flow_tutorials.available()),
                           company=s.get('company', {}),
-                          templates=workflow_engine.list_templates(),
                           tables=[
                               {'name': 'Leads', 'count': len(leads)},
                               {'name': 'Clients', 'count': len(_canonical_clients())},
@@ -8575,7 +8610,7 @@ def calendar_view():
         return render_template('_calendar_month.html', **month_context)
     return render_template('calendar.html',
                           all_clients=sorted(_canonical_clients(), key=lambda c: (c.get('first_name') or '').lower()),
-                          upcoming_events=upcoming_events, **month_context)
+                          upcoming_events=upcoming_events, job_workflow_choices=_job_workflow_choices(), **month_context)
 
 
 
@@ -8962,6 +8997,12 @@ def api_job_new():
     if not client:
         return jsonify({'ok': False, 'error': 'Ese cliente no existe'}), 404
 
+    tenant_id = client.get('tenant_id') or get_current_tenant_id()
+    workflow_choices, default_workflow_id = _job_workflow_choices(tenant_id)
+    workflow_id = data.get('workflow_template_id') or default_workflow_id
+    if not isinstance(workflow_id, str) or workflow_id not in workflow_choices:
+        return jsonify(ok=False, error='Elige un workflow de trabajo de esta cuenta.'), 400
+
     lead_id = (data.get('lead_id') or '').strip()
 
     lead = get_lead(lead_id) if lead_id else None
@@ -9002,7 +9043,8 @@ def api_job_new():
         # (nombre/precio/paquete/ubicacion/fecha) despues de que la funcion
         # canonica lo cree con sus defaults.
         already_existed = bool(_find_job_for_lead(lead))
-        result = _convert_lead_to_job(lead, quote=None, status=data.get('status') or 'Cotizando', create_payments=False)
+        result = _convert_lead_to_job(lead, quote=None, status=data.get('status') or 'Cotizando',
+                                      create_payments=False, workflow_template_id=workflow_id)
         job = result['job']
 
         if already_existed:
@@ -9046,13 +9088,13 @@ def api_job_new():
     # Sin lead_id: job manual puro (no hay conversion que consolidar, no
     # hay workflow/quote/payment-schedule automaticos que crear).
     job_id = 'boda-' + uuid.uuid4().hex[:8]
-    tenant_id = client.get('tenant_id') or get_current_tenant_id()
     job = {
         'id': job_id,
         'nombre': nombre,
         'boda_date': data.get('boda_date') or data.get('fecha_evento') or None,
         'status': data.get('status') or 'Cotizando',
         'workflow_progress': 0,
+        'workflow_template_id': workflow_id,
         # Antes hardcodeado a 'ASTRAL WEDDINGS' sin importar el tenant real.
         # Ver src/tenant_brand_map.py -- unica fuente de verdad de marca.
         'empresa': _brand_display_name_for_tenant(tenant_id),
@@ -9067,7 +9109,9 @@ def api_job_new():
         'tenant_id': tenant_id,
     }
     upsert_job(job)
-
+    if data.get('workflow_template_id') or workflow_id != job_workflows.BASE_ID:
+        _get_or_create_job_workflow_instance(job, auto_prepare=True)
+        _activate_job_workflow_start(job)
     return jsonify({'ok': True, 'job_id': job_id, 'job': job, 'job_created': True})
 
 
@@ -9236,8 +9280,10 @@ def _send_job_template_email(job, *, template_id=None, subject=None, body=None, 
     rendered_subject = _render_message_template(rendered_subject, client=client, lead=lead, job=job)
     rendered_body = _render_message_template(rendered_body, client=client, lead=lead, job=job)
 
+    template_id_for_job = job_workflows.selected_id(job)
+    step_scope = f'{template_id_for_job}:' if template_id_for_job not in (job_workflows.BASE_ID, job_workflows.IMPORTED_ID) else ''
     idempotency_key = idempotency_key or (f"jobtask:{job['id']}:{task['id']}" if task else None) or (
-        f"jobstep:{job.get('id')}:{step_id}" if step_id
+        f"jobstep:{job.get('id')}:{step_scope}{step_id}" if step_id
         else f"jobtemplate:{job.get('id')}:{_idempotency_minute_bucket()}"
     )
     entry = get_tracker().queue_email(
@@ -10290,7 +10336,7 @@ def api_admin_workflow_cleanup():
                 continue
             # tenant_id=cambio['tenant_id'] explicito por la misma razon que
             # arriba: 'cambios' mezcla filas de varias cuentas.
-            instancia = _workflow_instance_for('job', job['id'], tenant_id=cambio['tenant_id'])
+            instancia = _job_workflow_instance(job, tenant_id=cambio['tenant_id'])
             if not instancia:
                 continue
             tmpl = PRODUCTION_WORKFLOW()
@@ -11156,6 +11202,8 @@ def api_job_imported_workflow_complete(job_id, step_id):
     job = get_job(job_id)
     if not job:
         return jsonify({'ok': False, 'error': 'Job no encontrado'}), 404
+    if job_workflows.selected_id(job) != job_workflows.IMPORTED_ID:
+        return jsonify(ok=False, error='El workflow importado no está activo en este trabajo.'), 409
     for step in job.get('studio_ninja_workflow') or []:
         if step['id'] == step_id:
             config = _imported_job_step_config(job, step)
@@ -11345,19 +11393,81 @@ def _set_imported_job_step_state(job, step_id, status):
     return jsonify({'ok': True, 'step': step['name']})
 
 
-def _get_or_create_job_workflow_instance(job):
-    instances = _workflow_instances_seguras(subject_type='job', subject_id=job.get('id'), tenant_id=job.get('tenant_id'))
-    if instances:
-        return instances[0]
+def _get_or_create_job_workflow_instance(job, *, auto_prepare=False):
+    template = _job_workflow_template(job)
+    instance = _job_workflow_instance(dict(job, workflow_template_id=template.id))
+    if instance:
+        return instance
     return workflow_engine.start_workflow(
-        workflow=PRODUCTION_WORKFLOW(),
+        workflow=template,
         subject_type='job',
         subject_id=job.get('id'),
         subject_name=job.get('nombre', 'Job'),
         trigger_event='job.created',
         auto_execute_first=False,
         tenant_id=job.get('tenant_id'),
+        auto_prepare=auto_prepare,
     )
+
+
+@app.route('/api/jobs/<job_id>/workflow', methods=['POST'])
+def api_job_change_workflow(job_id):
+    requested = (request.get_json(silent=True) or {}).get('workflow_template_id')
+    if not isinstance(requested, str):
+        return jsonify(ok=False, error='Elige un workflow de trabajo.'), 400
+    # A switch must not interleave with preparation or delivery of the old workflow's mail.
+    with _workflow_queue_lock, _workflow_send_lock, _lock_for_path(store._path('jobs')):
+        job = get_job(job_id)
+        if not job:
+            abort(404)
+        tenant_id = job.get('tenant_id') or get_current_tenant_id()
+        available = job_workflows.choices(tenant_id)
+        imported = requested == job_workflows.IMPORTED_ID and job.get('studio_ninja_workflow') is not None
+        if not imported and requested not in available:
+            return jsonify(ok=False, error='Elige un workflow de trabajo de esta cuenta.'), 400
+        old_id = job_workflows.selected_id(job)
+        if requested == old_id:
+            return jsonify(ok=True, workflow_template_id=requested)
+
+        previous = _workflow_instances_seguras(subject_type='job', subject_id=job_id, tenant_id=tenant_id)
+        job['workflow_template_id'] = requested
+        instance = None if imported else _get_or_create_job_workflow_instance(job)
+        if instance:
+            if instance not in previous:
+                instance.auto_prepare = any(past.workflow_id == old_id and past.auto_prepare for past in previous)
+            done = {}
+            for past in previous:
+                if past.id == instance.id:
+                    continue
+                template = workflow_engine.get_template(past.workflow_id, tenant_id)
+                for step in template.steps if template else ():
+                    if past.step_states.get(step.id) == StepStatus.DONE:
+                        done[(step.id, step.action_type, step.email_template_id)] = past.step_results.get(step.id)
+            steps = available[requested].steps
+            for step in steps:
+                key = (step.id, step.action_type, step.email_template_id)
+                if (step.id == 'job_accepted' and step.action_type == ActionType.LINK_JOB) or key in done:
+                    if instance.step_states.get(step.id) not in (StepStatus.DONE, StepStatus.SKIPPED):
+                        instance.step_states[step.id] = StepStatus.DONE
+                        instance.step_results[step.id] = done.get(key) or 'Ya completado en este trabajo'
+            pending = next((step.id for step in steps if instance.step_states.get(step.id)
+                            not in (StepStatus.DONE, StepStatus.SKIPPED)), None)
+            instance.current_step_id = pending
+            instance.status = WorkflowStatus.ACTIVE if pending else WorkflowStatus.COMPLETED
+        for past in previous:
+            if past is not instance and past.status == WorkflowStatus.ACTIVE:
+                past.status = WorkflowStatus.PAUSED
+
+        steps, progress, name = compute_workflow_steps_for_job(job, tenant_id=tenant_id)
+        pending = next((step['name'] for step in steps if step['status'] not in ('done', 'skipped')
+                        and step.get('source_stage') != 'LEAD'), None)
+        job.update(workflow_progress=progress, next_task=pending or 'Sin pasos pendientes')
+        upsert_job(job)
+        journal = instance or next((past for past in previous if past.workflow_id == old_id), None)
+        if journal:
+            workflow_engine._log(journal, 'workflow.changed', f'Workflow activo: {name}')
+        workflow_engine._save_to_storage()
+    return jsonify(ok=True, workflow_template_id=requested, workflow_name=name)
 
 
 @app.route('/api/jobs/<job_id>/steps/<step_id>/skip', methods=['POST'])
@@ -11370,10 +11480,10 @@ def api_job_step_skip(job_id, step_id):
     if not job:
         return jsonify({'ok': False, 'error': 'Job no encontrado'}), 404
 
-    if job.get('studio_ninja_workflow') is not None:
+    if job_workflows.selected_id(job) == job_workflows.IMPORTED_ID:
         return _set_imported_job_step_state(job, step_id, 'skipped')
 
-    tmpl = PRODUCTION_WORKFLOW()
+    tmpl = _job_workflow_template(job)
     step = next((s for s in tmpl.steps if s.id == step_id), None)
     if not step:
         return jsonify({'ok': False, 'error': 'Step no encontrado'}), 404
@@ -11402,10 +11512,10 @@ def api_job_step_unskip(job_id, step_id):
     if not job:
         return jsonify({'ok': False, 'error': 'Job no encontrado'}), 404
 
-    if job.get('studio_ninja_workflow') is not None:
+    if job_workflows.selected_id(job) == job_workflows.IMPORTED_ID:
         return _set_imported_job_step_state(job, step_id, 'pending')
 
-    tmpl = PRODUCTION_WORKFLOW()
+    tmpl = _job_workflow_template(job)
     step = next((s for s in tmpl.steps if s.id == step_id), None)
     if not step:
         return jsonify({'ok': False, 'error': 'Step no encontrado'}), 404
@@ -13038,7 +13148,12 @@ def api_config_datos_update(item_id):
 def workflow_editor():
     """Pantalla estilo Studio Ninja para editar workflow templates."""
     selected_id = request.args.get('id', 'lead_workflow_v1')
-    templates = workflow_engine.list_templates()
+    tenant_id = get_current_tenant_id()
+    templates = [t for t in workflow_engine.list_templates() if t.trigger not in job_workflows.JOB_TRIGGERS
+                 and t.id != job_workflows.BASE_ID]
+    catalog = job_workflows.catalog(tenant_id)
+    rules = job_workflows.preferences(tenant_id)
+    job_templates = job_workflows.choices(tenant_id, templates=catalog, rules=rules)
     selected = workflow_engine.get_template(selected_id)
     if not selected:
         selected = templates[0] if templates else LEAD_WORKFLOW()
@@ -13050,6 +13165,11 @@ def workflow_editor():
     email_template_map = {tpl.get('id'): tpl for tpl in email_templates}
     return render_template('workflow_editor.html',
                           templates=templates,
+                          job_templates=job_templates,
+                          archived_templates=[catalog[key] for key in rules.get('archived', []) if key in catalog],
+                          default_job_template_id=job_workflows.default_id(tenant_id, job_templates),
+                          job_template_limit=job_workflows.LIMIT,
+                          is_job_template=selected.id in catalog,
                           selected=selected,
                           selected_id=selected.id,
                           email_templates=email_templates,
@@ -13058,7 +13178,10 @@ def workflow_editor():
 
 @app.route('/api/workflow/templates')
 def api_workflow_templates():
-    return jsonify({'templates': [t.to_dict() for t in workflow_engine.list_templates()]})
+    job_templates, default_id = _job_workflow_choices()
+    templates = {t.id: t for t in workflow_engine.list_templates() if t.trigger not in job_workflows.JOB_TRIGGERS}
+    templates.update(job_templates)
+    return jsonify({'templates': [t.to_dict() for t in templates.values()], 'default_job_workflow_id': default_id})
 
 
 @app.route('/api/workflow/template/<template_id>')
@@ -13073,10 +13196,18 @@ def api_workflow_template_get(template_id):
 def api_workflow_template_update(template_id):
     """Actualiza un template (reemplaza steps) y lo persiste a disco."""
     data = request.get_json() or {}
-    data['id'] = template_id
+    existing = workflow_engine.get_template(template_id)
+    if not existing:
+        return jsonify(ok=False, error='No se encontró el workflow.'), 404
+    data.update(id=template_id, trigger_type=existing.trigger.value)
+    name = data.get('name')
+    if not isinstance(name, str) or not name.strip() or len(name.strip()) > 80:
+        return jsonify(ok=False, error='El nombre debe tener entre 1 y 80 caracteres.'), 400
+    data['name'] = name.strip()
     try:
         new_workflow = _workflow_from_dict(data)
-        _persist_workflow_template(new_workflow)
+        with _job_workflow_catalog_lock(get_current_tenant_id()):
+            _persist_workflow_template(new_workflow)
         return jsonify({'ok': True, 'template': new_workflow.to_dict()})
     except Exception as e:
         return jsonify({'ok': False, 'error': str(e)}), 400
@@ -13087,29 +13218,63 @@ def api_workflow_template_create():
     """Crea un nuevo workflow template vacio y lo persiste."""
     import re as _re
     data = request.get_json() or {}
-    name = (data.get('name') or '').strip()
-    if not name:
-        return jsonify({'ok': False, 'error': 'Nombre requerido'}), 400
-
-    slug = _re.sub(r'[^a-z0-9]+', '_', name.lower()).strip('_') or 'workflow'
-    template_id = slug
-    suffix = 1
-    while workflow_engine.get_template(template_id):
-        suffix += 1
-        template_id = f'{slug}_{suffix}'
+    name = data.get('name')
+    if not isinstance(name, str) or not name.strip() or len(name.strip()) > 80:
+        return jsonify(ok=False, error='El nombre debe tener entre 1 y 80 caracteres.'), 400
+    name = name.strip()
+    trigger = data.get('trigger_type', 'lead.created')
+    tenant_id = get_current_tenant_id()
 
     try:
-        new_workflow = _workflow_from_dict({
-            'id': template_id,
-            'name': name,
-            'description': data.get('description', ''),
-            'trigger_type': data.get('trigger_type', 'lead.created'),
-            'steps': [],
-        })
-        _persist_workflow_template(new_workflow)
+        with _job_workflow_catalog_lock(tenant_id):
+            if TriggerType(trigger) in job_workflows.JOB_TRIGGERS and len(job_workflows.choices(tenant_id)) >= job_workflows.LIMIT:
+                return jsonify(ok=False, error='Ya tienes cinco workflows de trabajo. Archiva uno para crear otro.'), 409
+            slug = _re.sub(r'[^a-z0-9]+', '_', name.lower()).strip('_') or 'workflow'
+            template_id = slug
+            suffix = 1
+            while workflow_engine.get_template(template_id):
+                suffix += 1
+                template_id = f'{slug}_{suffix}'
+            new_workflow = _workflow_from_dict({
+                'id': template_id, 'name': name, 'description': data.get('description', ''),
+                'trigger_type': trigger, 'steps': [],
+            })
+            _persist_workflow_template(new_workflow)
         return jsonify({'ok': True, 'template_id': template_id, 'template': new_workflow.to_dict()})
     except Exception as e:
         return jsonify({'ok': False, 'error': str(e)}), 400
+
+
+def _job_workflow_catalog_lock(tenant_id):
+    return _lock_for_path(os.path.join(store.data_dir, f'job_workflow_catalog_{tenant_id}'))
+
+
+@app.route('/api/workflow/job-templates/<template_id>/preferences', methods=['POST'])
+def api_job_workflow_preference(template_id):
+    tenant_id = get_current_tenant_id()
+    action = (request.get_json(silent=True) or {}).get('action')
+    with _job_workflow_catalog_lock(tenant_id):
+        catalog = job_workflows.catalog(tenant_id)
+        rules = job_workflows.preferences(tenant_id)
+        available = job_workflows.choices(tenant_id, templates=catalog, rules=rules)
+        archived = rules.setdefault('archived', [])
+        if action == 'default' and template_id in available:
+            rules['default'] = template_id
+            # Referencing an example as the default reserves its place when new templates are added.
+            if template_id in job_workflows.EXAMPLES:
+                _persist_workflow_template(available[template_id])
+        elif action == 'archive' and template_id in available and template_id != job_workflows.BASE_ID:
+            archived.append(template_id)
+            if rules.get('default') == template_id:
+                rules['default'] = job_workflows.BASE_ID
+        elif action == 'restore' and template_id in catalog and template_id in archived:
+            if len(available) >= job_workflows.LIMIT:
+                return jsonify(ok=False, error='Ya tienes cinco workflows de trabajo.'), 409
+            archived.remove(template_id)
+        else:
+            return jsonify(ok=False, error='Este cambio no está disponible para el workflow.'), 400
+        store.save_tenant_dict('job_workflow_preferences', rules, tenant_id=tenant_id)
+    return jsonify(ok=True)
 
 
 @app.route('/api/workflow/test/<template_id>', methods=['POST'])
@@ -13353,7 +13518,7 @@ def api_lead_accept(lead_id):
 def api_workflow_trigger_quote_accepted():
     data = request.get_json() or {}
     instance = workflow_engine.start_workflow(
-        workflow=PRODUCTION_WORKFLOW(),
+        workflow=_job_workflow_template(get_job(data.get('job_id') or '') or {}),
         subject_type='job',
         subject_id=data.get('job_id', ''),
         subject_name=data.get('nombre', 'Job'),
@@ -16163,7 +16328,7 @@ def api_contract_send(contract_id):
         return jsonify({'ok': False, 'error': 'Este contrato no tiene email de cliente'}), 400
     step_id = data.get('workflow_step_id')
     if step_id:
-        step = next((step for step in PRODUCTION_WORKFLOW((job or {}).get('tenant_id')).steps
+        step = next((step for step in _job_workflow_template(job or {}).steps
                      if step.id == step_id and step.action_type.value == 'send_contract'), None)
         if not job or not step:
             return jsonify(ok=False, error='Paso de contrato no encontrado'), 400
@@ -16431,7 +16596,7 @@ def api_job_production_step(job_id):
     data = request.get_json() or {}
     step_id = data.get('step_id', '')
 
-    step = next((s for s in PRODUCTION_WORKFLOW().steps if s.id == step_id), None)
+    step = next((s for s in _job_workflow_template(job).steps if s.id == step_id), None)
     if not step:
         return jsonify({'ok': False, 'error': 'Step desconocido'}), 400
     if step.action_type.value.startswith('send_'):
@@ -16584,6 +16749,10 @@ def _send_due_workflow_emails(tenant_id=None, now=None, limit=5):
                     continue
                 if instance and (instance.subject_id != record['id'] or instance.subject_type != kind):
                     continue
+                if kind == 'job' and instance and instance.workflow_id != job_workflows.selected_id(record):
+                    continue
+                if mail.get('imported_workflow_step_id') and job_workflows.selected_id(record) != job_workflows.IMPORTED_ID:
+                    continue
                 if mail.get('workflow_task_id'):
                     task = next((t for t in record.get('manual_workflow_tasks') or []
                                  if t.get('id') == mail['workflow_task_id'] and t.get('type') == 'email'), None)
@@ -16623,7 +16792,7 @@ def _prepare_due_imported_workflow_emails(tenant_id, now):
         token = _workflow_tenant.set(owner)
         try:
             for job in store.list('jobs'):
-                if (job.get('studio_ninja_workflow') is None
+                if (job_workflows.selected_id(job) != job_workflows.IMPORTED_ID
                         or job.get('status') in ('Cancelado', 'Archivado', 'Perdido')):
                     continue
                 steps, _, _ = compute_workflow_steps_for_job(job, tenant_id=owner)
@@ -16671,6 +16840,8 @@ def _prepare_due_workflow_emails(tenant_id=None, now=None, subject_type=None):
                     continue
                 if instance.subject_type == 'lead':
                     _stop_astral_referral_followups(record)
+                elif instance.workflow_id != job_workflows.selected_id(record):
+                    continue
                 compute = compute_workflow_steps_for_lead if instance.subject_type == 'lead' else compute_workflow_steps_for_job
                 steps, _, _ = compute(record, tenant_id=instance.tenant_id)
                 for step in steps:

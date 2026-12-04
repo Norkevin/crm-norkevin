@@ -109,8 +109,23 @@
       </section>
       {% endif %}
     <div class="lead-section-heading"><div><h2 id="job-workflow-title">Workflow</h2><p>{{ workflow_name }}</p></div><button class="sn-btn sn-btn-primary" type="button" onclick="openModal('workflow-task-modal')">+ Agregar</button></div>
+    {% if job_workflow_options %}
+    <details class="lead-future-phase">
+      <summary>Cambiar workflow</summary>
+      <form class="form-group" onsubmit="changeJobWorkflow(event)">
+        <label class="form-label" for="job-active-workflow">Workflow del trabajo</label>
+        <select class="form-input" id="job-active-workflow" name="workflow_template_id" required>
+          {% if job.studio_ninja_workflow is defined and job.studio_ninja_workflow is not none %}<option value="studio_ninja" {% if selected_workflow_id == 'studio_ninja' %}selected{% endif %}>{{ job.studio_ninja_workflow_name or 'Studio Ninja (original)' }}</option>{% endif %}
+          {% if selected_workflow_id not in job_workflow_options and selected_workflow_id != 'studio_ninja' %}<option value="" selected disabled>{{ workflow_name }} (archivado)</option>{% endif %}
+          {% for id, template in job_workflow_options.items() %}<option value="{{ id }}" {% if id == selected_workflow_id %}selected{% endif %}>{{ template.name }}</option>{% endfor %}
+        </select>
+        <p class="sn-muted">Si volvés a un workflow anterior, recuperás sus avances.</p>
+        <button class="sn-btn" type="submit">Aplicar workflow</button>
+      </form>
+    </details>
+    {% endif %}
       <div class="lead-workflow-card">
-        {% if job.studio_ninja_workflow is defined %}
+        {% if selected_workflow_id == 'studio_ninja' %}
         <div class="lead-phase-heading"><h3>{{ workflow_name }}</h3><span>{{ workflow_progress }}% completado</span></div>
         <div class="workflow-steps">
           {% for step in workflow_steps %}
@@ -127,6 +142,14 @@
             <button class="sn-menu-dots" type="button" onclick='openImportedStepActions(event, {{ step.id|tojson }}, {{ step.name|tojson }}, {{ step.status|tojson }})' aria-label="Opciones de {{ step.name }}"></button>
           </div>
           {% endfor %}
+        </div>
+        {% include '_job_manual_workflow_tasks.html' %}
+        {% else %}
+        {% if selected_workflow_id != 'production_workflow_v1' %}
+        <div class="lead-phase-heading"><h3>Pasos del trabajo</h3><span>{{ workflow_progress or 0 }}% completado</span></div>
+        <div class="workflow-steps">
+          {% for step in workflow_steps %}{% include 'job_workflow_step.html' %}
+          {% else %}<p class="sn-muted job-phase-empty">Este workflow aún no tiene pasos. <a href="{{ url_for('workflow_editor', id=selected_workflow_id) }}">Agregar pasos en el editor</a></p>{% endfor %}
         </div>
         {% include '_job_manual_workflow_tasks.html' %}
         {% else %}
@@ -154,6 +177,7 @@
           <summary><span>Entrega y cierre<small>Galería, seguimiento y finalización</small></span><span>{{ workflow_steps|selectattr('id', 'in', delivery_ids)|list|length }} pasos</span></summary>
           <div class="workflow-steps">{% for step in workflow_steps if step.id in delivery_ids %}{% include 'job_workflow_step.html' %}{% else %}<p class="sn-muted job-phase-empty">Sin pasos de entrega configurados.</p>{% endfor %}</div>
         </details>
+        {% endif %}
         {% if lead_steps %}
         <details class="lead-future-phase">
           <summary><span>Historial del lead<small>Seguimiento previo a la reserva</small></span><span>{{ lead_steps|length }} pasos</span></summary>
@@ -1110,8 +1134,20 @@ function openStepActions(event, stepId, stepName, status) {
     ['pending', 'queued', 'failed'].indexOf(status) !== -1 ? { label: 'Omitir este paso', action: function() { skipJobStep(stepId, stepName); } } : null,
     status === 'skipped' ? { label: 'Volver a incluir', action: function() { unskipJobStep(stepId, stepName); } } : null,
     { divider: true },
-    { label: 'Editar en Workflow Editor', href: '/workflow-editor?id=production_workflow_v1' }
+    { label: 'Editar en Workflow Editor', href: {{ url_for('workflow_editor', id=selected_workflow_id)|tojson }} }
   ]);
+}
+function changeJobWorkflow(event) {
+  event.preventDefault();
+  var form = event.currentTarget;
+  var button = form.querySelector('button[type="submit"]');
+  button.disabled = true;
+  apiPost('/api/jobs/' + encodeURIComponent(JOB_ID) + '/workflow', Object.fromEntries(new FormData(form)))
+    .then(function() {
+      history.replaceState(null, '', '?tab=workflow#job-workflow');
+      location.reload();
+    })
+    .catch(function(error) { flashToast(error.message, 'error'); button.disabled = false; });
 }
 function skipJobStep(stepId, stepName) {
   apiPost('/api/jobs/' + JOB_ID + '/steps/' + stepId + '/skip', {})
