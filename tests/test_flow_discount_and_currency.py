@@ -182,3 +182,34 @@ def test_annual_renewal_receipt_uses_the_confirmed_charge(flask_app, monkeypatch
     other, _ = saas.register_trial('sin-comprobantes@example.test', 'Otro espacio')
     sign_in(other)
     assert client.get(renewal_url).status_code == 404
+
+
+def test_demo_receipt_is_available_only_to_the_configured_trial(flask_app):
+    from src import saas
+    from src.storage import store
+
+    owner, _ = saas.register_trial('recibo-demo@example.test', 'Prueba de Flow')
+    other, _ = saas.register_trial('otra-prueba@example.test', 'Otro espacio')
+    tenant_id = owner['tenant_id']
+    store.save_tenant_dict('flow_billing_demo', {
+        'amount_cents': 10000, 'plan': 'starter', 'billing_interval': 'year',
+        'paid_at': '2026-12-04T13:16:03-06:00', 'receipt_number': '9991-4053',
+    }, tenant_id=tenant_id)
+    client = flask_app.test_client()
+    url = '/cuenta/plan/comprobantes/prueba'
+    assert client.get(url).status_code == 302
+
+    for account, expected in ((other, 404), (owner, 200)):
+        with client.session_transaction() as session:
+            session.update(logged_in=True, tenant_id=account['tenant_id'], user_email=account['email'])
+        plan = client.get('/cuenta/plan').get_data(as_text=True)
+        assert ('Ver comprobante de prueba' in plan) == (expected == 200)
+        response = client.get(url)
+        assert response.status_code == expected
+
+    receipt = response.get_data(as_text=True)
+    assert all(value in receipt for value in ('US$100.00', '9991-4053', 'Renovación simulada sin cargo real'))
+    assert 'FLOW27' not in receipt and 'Pago confirmado' not in receipt
+    assert 'no-store' in response.headers['Cache-Control']
+    assert saas.billing_receipt(tenant_id) is None
+    assert saas.account_for_tenant(tenant_id)['status'] == 'trialing'

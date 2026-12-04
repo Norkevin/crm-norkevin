@@ -161,4 +161,10 @@
       <a class="login-btn flow-account-payment-link" href="{{ url_for('flow_billing_receipt_page', intent_id=latest_receipt.intent_id) }}">Ver comprobante</a>
     </section>
   {% endif %}
+  {% if has_demo_receipt %}
+    <section class="flow-account-plan-summary" aria-labelledby="demo-payment">
+      <h2 id="demo-payment">Renovación de prueba</h2>
+      <a class="login-btn flow-account-payment-link" href="{{ url_for('flow_billing_receipt_page', intent_id='prueba') }}">Ver comprobante de prueba</a>
+    </section>
+  {% endif %}
 {% endblock %}

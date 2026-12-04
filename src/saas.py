@@ -325,6 +325,13 @@ def billing_receipt(tenant_id, intent_id=None):
     return dict(row) if row else None
 
 
+def demo_billing_receipt(account):
+    if not account or account['status'] != 'trialing' or account['subscription_id']:
+        return None
+    # Provisioned separately from receipts for actual payments.
+    return store.get_tenant_dict('flow_billing_demo', tenant_id=account['tenant_id']) or None
+
+
 def apply_webhook(event_id, event_type, subscription_id, *, checkout_id=None, receipt=None):
     now = _now().isoformat()
 

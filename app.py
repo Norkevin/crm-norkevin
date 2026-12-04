@@ -3817,12 +3817,16 @@ def account_plan_page():
 
 @app.route('/cuenta/plan/comprobantes/<intent_id>')
 def flow_billing_receipt_page(intent_id):
-    receipt = saas.billing_receipt(get_current_tenant_id(), intent_id)
+    is_demo = intent_id == 'prueba'
+    if is_demo:
+        receipt = saas.demo_billing_receipt(getattr(g, 'flow_account', None))
+    else:
+        receipt = saas.billing_receipt(get_current_tenant_id(), intent_id)
     if not receipt:
         abort(404)
     paid_at = datetime.fromisoformat(receipt['paid_at']).astimezone(ZoneInfo('America/Guatemala'))
     return render_template(
-        'cuenta_plan_comprobante.html', receipt=receipt, plan_name=saas.PLANS[receipt['plan']]['name'],
+        'cuenta_plan_comprobante.html', receipt=receipt, is_demo=is_demo, plan_name=saas.PLANS[receipt['plan']]['name'],
         payment_day=paid_at.date().isoformat(), payment_date=_format_date_es(paid_at.date(), weekday=False),
     ), 200, {'Cache-Control': 'private, no-store'}
 
@@ -3836,6 +3840,7 @@ def _render_account_plan(account, *, error=None, status=200, discount_code=None,
         billing_ready=_flow_billing_ready(), price_cents=saas.plan_price_cents,
         csrf_token=_new_flow_csrf(), error=error, discount_code=discount_code, selected_interval=interval,
         latest_receipt=saas.billing_receipt(account['tenant_id']) if account['subscription_id'] else None,
+        has_demo_receipt=bool(saas.demo_billing_receipt(account)),
     ), status
 
 
