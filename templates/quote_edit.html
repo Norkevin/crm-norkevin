@@ -145,7 +145,7 @@
         <label for="quote-currency">Moneda de la cotización</label>
         <select class="flow-quote-currency" id="quote-currency" onchange="setQuoteCurrency(this)"
                 aria-describedby="quote-currency-hint"
-                {% if options or extras_catalog or quote.precio_total or quote.items %} disabled{% endif %}>
+                {% if options or extras_catalog or quote.precio_total or quote.get('items') %} disabled{% endif %}>
           {% for code in [workspace_currency.primary, 'USD', quote_currency]|unique %}
           <option value="{{ code }}"{% if code == quote_currency %} selected{% endif %}>
             {{ code }}{% if code == workspace_currency.primary %} · Moneda principal{% endif %}

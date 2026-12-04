@@ -1,5 +1,6 @@
 import io
 import json
+import re
 from datetime import date
 
 import pytest
@@ -48,6 +49,8 @@ def test_quote_usd_payment_and_overview(auth_client, monkeypatch):
     })
     draft = auth_client.post('/api/quotes/draft', json={'lead_id': 'lead-usd-quote'}).get_json()['quote_id']
     assert app.store.get('quotes', draft)['currency'] == 'GTQ'
+    editor = auth_client.get(f'/quotes/{draft}/edit').get_data(as_text=True)
+    assert 'disabled' not in re.search(r'<select[^>]+id="quote-currency"[^>]*>', editor)[0]
     endpoint = f'/api/quotes/{draft}'
     assert auth_client.post(endpoint + '/currency', json={'currency': 'XXX'}).status_code == 400
     assert auth_client.post(endpoint + '/currency', json={'currency': 'USD'}).status_code == 200
@@ -58,6 +61,8 @@ def test_quote_usd_payment_and_overview(auth_client, monkeypatch):
         'name': 'Foto', 'precio_base': '1000', 'currency': 'USD',
     }).get_json()['options'][0]
     assert auth_client.post(endpoint + '/currency', json={'currency': 'GTQ'}).status_code == 409
+    editor = auth_client.get(f'/quotes/{draft}/edit').get_data(as_text=True)
+    assert 'disabled' in re.search(r'<select[^>]+id="quote-currency"[^>]*>', editor)[0]
     token = auth_client.post(endpoint + '/send', json={}).get_json()['quote_url'].rsplit('/q/', 1)[1]
     assert 'US$1,000.00' in auth_client.get(f'/q/{token}').get_data(as_text=True)
     status = auth_client.post(f'/q/{token}/accept', json={'option_id': option['id'], 'plan_pago': 1}).status_code
