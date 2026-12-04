@@ -1,63 +1,84 @@
 {% extends "_flow_account.html" %}
 
-{% block title %}Tu plan{% endblock %}
-{% block intro_title %}Tu suscripción a Flow{% endblock %}
-{% block intro_text %}Consulta el estado de tu suscripción y el plan de tu estudio.{% endblock %}
+{% set trial_active = account.status == 'trialing' and days_left > 0 %}
+{% set job_limit = request.args.get('error') == 'job_limit' %}
+{% set selected_plan = plans[account.plan] %}
+
+{% block title %}{{ 'Tu prueba gratis está activa' if trial_active else 'Tu plan' }}{% endblock %}
+{% block intro_title %}Tu cuenta de Flow{% endblock %}
+{% block intro_text %}Puedes volver a esta pantalla desde Configuración, en Tu plan de Flow.{% endblock %}
+
+{% macro plan_options() %}
+  <div class="flow-account-options">
+    {% for key, plan in plans.items() %}
+      <article class="flow-account-option{% if account.plan == key %} is-selected{% endif %}">
+        <div>
+          <div class="flow-account-option-heading">
+            <h2>{{ plan.name }}</h2>
+            <span class="flow-account-price">US${{ '%.2f'|format(plan.price_cents / 100) }} al mes</span>
+          </div>
+          <span class="flow-account-note">{{ plan.active_job_limit ~ ' trabajos activos' if plan.active_job_limit else 'Trabajos activos ilimitados' }} y una cuenta de acceso.</span>
+        </div>
+        {% if account.plan == key %}
+          <span class="flow-account-note">Plan elegido</span>
+        {% elif not account.pending_plan %}
+          <form method="post" action="/cuenta/plan/seleccionar">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="plan" value="{{ key }}">
+            <button class="login-btn" type="submit">Elegir {{ plan.name }}</button>
+          </form>
+        {% endif %}
+      </article>
+    {% endfor %}
+  </div>
+{% endmacro %}
 
 {% block content %}
-  {% if account.status == 'trialing' and days_left > 0 %}
-    <p class="flow-account-status">Tienes {{ days_left }} {{ 'día restante' if days_left == 1 else 'días restantes' }} de prueba. El cobro empieza cuando termine la prueba y confirmes un plan.</p>
-  {% elif account.status == 'trialing' %}
-    <p class="flow-account-status">Tu prueba terminó. Elige el plan que quieres activar.</p>
-  {% elif account.status == 'active' %}
-    <p class="flow-account-status is-active">Tu suscripción está activa en el plan {{ plans[account.plan].name }}.</p>
-  {% elif account.status == 'past_due' %}
-    <p class="login-error">Recurrente no pudo confirmar un cobro. Actualiza el método de pago en tu cuenta de Recurrente.</p>
-  {% else %}
-    <p class="login-error">Tu suscripción está {{ account.status }}. Contacta a Flow para recuperar el acceso.</p>
-  {% endif %}
-  {% if request.args.get('checkout') == 'return' and account.status == 'trialing' %}
-    <p class="flow-account-status">Estamos esperando la confirmación del pago. Recarga esta página en unos segundos.</p>
-  {% endif %}
-  {% if request.args.get('error') == 'job_limit' %}
-    <p class="login-error" role="alert">Llegaste al límite de 20 trabajos activos. Puedes elegir Flow Studio para continuar.</p>
+  {% if job_limit %}
+    <p class="login-error" role="alert">
+      Llegaste al límite de 20 trabajos activos. Archiva uno para liberar espacio{% if trial_active and not account.pending_plan %} o elige Flow Studio{% endif %}.
+    </p>
   {% endif %}
   {% if error %}<p class="login-error" role="alert">{{ error }}</p>{% endif %}
-  {% if account.status == 'trialing' %}
-    <div class="flow-account-options">
-      {% for key, plan in plans.items() %}
-        <article class="flow-account-option{% if account.plan == key %} is-selected{% endif %}">
-          <div>
-            <div class="flow-account-option-heading">
-              <h2>{{ plan.name }}</h2>
-              <span class="flow-account-price">US${{ '%.2f'|format(plan.price_cents / 100) }} al mes</span>
-            </div>
-            <span class="flow-account-note">{{ plan.active_job_limit ~ ' trabajos activos' if plan.active_job_limit else 'Trabajos activos ilimitados' }} y una cuenta de acceso.</span>
-          </div>
-          {% if account.plan == key %}
-            <span class="flow-account-note">Plan seleccionado</span>
-          {% elif not account.pending_plan %}
-            <form method="post" action="/cuenta/plan/seleccionar">
-              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-              <input type="hidden" name="plan" value="{{ key }}">
-              <button class="login-btn" type="submit">Elegir {{ plan.name }}</button>
-            </form>
-          {% endif %}
-        </article>
-      {% endfor %}
-    </div>
-    {% if days_left == 0 %}
-      <div class="flow-account-plan-actions">
-        {% if billing_ready %}
-          <form method="post" action="/cuenta/plan/checkout">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-            <button class="login-btn flow-account-primary" type="submit">Activar {{ plans[account.plan].name }} · US${{ '%.2f'|format(plans[account.plan].price_cents / 100) }} al mes</button>
-          </form>
-        {% else %}
-          <p class="login-error" role="alert">El cobro en línea todavía no está configurado. Contacta a Flow para activar tu plan.</p>
-        {% endif %}
-      </div>
+
+  {% if trial_active %}
+    <p class="flow-account-status">
+      <strong>{{ 'Te queda 1 día' if days_left == 1 else 'Te quedan ' ~ days_left ~ ' días' }}</strong> de prueba gratis.
+    </p>
+    <p class="login-welcome-sub">Al terminar la prueba podrás activar un plan. El primer cobro se realiza cuando confirmas el pago.</p>
+    <a class="login-btn flow-account-primary" href="{{ url_for('dashboard') }}">Ir a mi espacio de trabajo</a>
+
+    <section class="flow-account-plan-summary" aria-labelledby="future-plan">
+      <h2 id="future-plan">Plan para después de la prueba</h2>
+      <p class="flow-account-note">{{ selected_plan.name }} · US${{ '%.2f'|format(selected_plan.price_cents / 100) }} al mes</p>
+      <details{% if job_limit %} open{% endif %}>
+        <summary>Comparar o cambiar de plan</summary>
+        {{ plan_options() }}
+      </details>
+    </section>
+  {% elif account.status == 'trialing' %}
+    <p class="flow-account-status">Tu prueba terminó. Elige un plan para seguir usando Flow.</p>
+    {% if request.args.get('checkout') == 'return' %}
+      <p class="flow-account-status" role="status">Estamos esperando la confirmación del pago. Recarga esta página en unos segundos.</p>
     {% endif %}
+    {{ plan_options() }}
+    <div class="flow-account-plan-actions">
+      {% if billing_ready %}
+        <form method="post" action="/cuenta/plan/checkout">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button class="login-btn flow-account-primary" type="submit">Continuar al pago de {{ selected_plan.name }}</button>
+        </form>
+        <p class="flow-account-note">Confirma en Recurrente la suscripción de US${{ '%.2f'|format(selected_plan.price_cents / 100) }} al mes.</p>
+      {% else %}
+        <p class="login-error" role="alert">El cobro en línea todavía no está disponible. Contacta a Flow para activar tu plan.</p>
+      {% endif %}
+    </div>
+  {% elif account.status == 'active' %}
+    <p class="flow-account-status is-active">Tu suscripción está activa en el plan {{ selected_plan.name }}.</p>
+    <a class="login-btn flow-account-primary" href="{{ url_for('dashboard') }}">Ir a mi espacio de trabajo</a>
+  {% elif account.status == 'past_due' %}
+    <p class="login-error">Recurrente no pudo confirmar un cobro. Actualiza el método de pago en Recurrente.</p>
+  {% else %}
+    <p class="login-error">Tu suscripción está {{ {'paused': 'en pausa', 'cancelled': 'cancelada'}.get(account.status, 'inactiva') }}. Contacta a Flow para recuperar el acceso.</p>
   {% endif %}
-  <p class="login-footer"><a href="{{ url_for('dashboard') }}">Volver a Flow</a></p>
 {% endblock %}

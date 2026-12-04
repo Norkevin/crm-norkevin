@@ -185,6 +185,40 @@ label.flow-account-option:hover {
   margin-top: 16px;
 }
 
+.flow-account-plan-summary {
+  margin-top: 24px;
+  padding-top: 16px;
+  border-top: 1px solid var(--flow-line);
+}
+
+.flow-account-plan-summary h2 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.flow-account-plan-summary > p {
+  margin: 4px 0 0;
+}
+
+.flow-account-plan-summary summary {
+  box-sizing: border-box;
+  min-height: 44px;
+  margin-top: 4px;
+  padding-block: 12px;
+  color: var(--flow-blue-text);
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.flow-account-plan-summary summary:hover {
+  text-decoration: underline;
+}
+
+.flow-account-plan-summary details[open] summary {
+  margin-bottom: 6px;
+}
+
 .flow-account-option .login-btn {
   width: auto;
   margin-top: 3px;
