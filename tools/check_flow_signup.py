@@ -35,6 +35,7 @@ SERVER_MODULE = '''
 import io
 import json
 from urllib.parse import parse_qs
+from urllib.error import HTTPError
 
 from src import google_login, recurrente
 
@@ -53,17 +54,25 @@ def fake_provider(req, **kwargs):
         key = req.get_header('Idempotency-key')
         assert key and req.get_header('X-secret-key') == 'sk_test_flow_simulado'
         interval = body['metadata']['flow_interval']
-        monthly = 2500 if body['metadata']['flow_plan'] == 'studio' else 1500
+        studio = body['metadata']['flow_plan'] == 'studio'
+        amount = (20000 if studio else 10000) if interval == 'year' else (2500 if studio else 1500)
+        code = body.get('discount_code')
+        if code not in (None, 'FLOW27'):
+            raise HTTPError(req.full_url, 422, 'Expired code', {}, None)
+        discount = {'amount_in_cents': amount // 2, 'coupon': {'name': code, 'duration': 'once'}} if code else None
         assert body['items'] == [{
             'name': 'Flow Studio' if body['metadata']['flow_plan'] == 'studio' else 'Flow',
-            'amount_in_cents': monthly * (10 if interval == 'year' else 1),
+            'amount_in_cents': amount,
             'currency': 'USD', 'charge_type': 'recurring',
             'billing_interval': interval, 'billing_interval_count': 1,
         }]
         assert '/cuenta/plan?checkout=return' in body['success_url']
         checkout_id = 'ch_' + key[:16]
-        checkouts.setdefault(checkout_id, {'amount': body['items'][0]['amount_in_cents'], 'expired': False})
-        payload = {'id': checkout_id, 'checkout_url': 'https://app.recurrente.com/checkout-session/' + checkout_id}
+        checkout_data = {'subtotal_in_cents': amount, 'currency': 'USD', 'discount': discount,
+                         'total_in_cents': amount - (amount // 2 if discount else 0)}
+        checkouts.setdefault(checkout_id, {'checkout_data': checkout_data, 'expired': False})
+        payload = {'id': checkout_id, 'checkout_url': 'https://app.recurrente.com/checkout-session/' + checkout_id,
+                   **checkout_data}
     elif req.full_url.startswith(recurrente.API_URL + '/') and req.get_method() in ('GET', 'PATCH'):
         checkout_id = req.full_url.rsplit('/', 1)[1]
         record = checkouts[checkout_id]
@@ -71,9 +80,12 @@ def fake_provider(req, **kwargs):
             assert json.loads(req.data)['items'] == [{'id': 'it_fixture', 'deleted': True}]
             record['expired'] = True
         lookup_attempts[checkout_id] = lookup_attempts.get(checkout_id, 0) + 1
-        waiting = record['expired'] or record['amount'] == 15000 or lookup_attempts[checkout_id] == 1
-        payload = {'id': checkout_id, 'status': 'unpaid' if waiting else 'paid',
-                   'currency': 'USD', 'total_in_cents': 0 if record['expired'] else record['amount'],
+        checkout_data = record['checkout_data']
+        unpaid_lookups = 2 if checkout_data['discount'] else 1
+        waiting = (record['expired'] or checkout_data['subtotal_in_cents'] == 10000
+                   or lookup_attempts[checkout_id] <= unpaid_lookups)
+        payload = {**checkout_data, 'id': checkout_id, 'status': 'unpaid' if waiting else 'paid',
+                   'total_in_cents': 0 if record['expired'] else checkout_data['total_in_cents'],
                    'items': [] if record['expired'] else [{'id': 'it_fixture'}],
                    'checkout_url': 'https://app.recurrente.com/checkout-session/' + checkout_id,
                    'payment': {'paymentable': {'type': 'Subscription', 'id': 'su_' + checkout_id}}}
@@ -161,7 +173,7 @@ def check_journey(origin, data):
     assert '30 días' in page and 'US$15.00' in page and 'US$25.00' in page
     assert 'Activar un plan ahora' in page and 'Ir a mi espacio de trabajo' in page
     _, page = client.send('/cuenta/plan?activar=1')
-    assert 'US$150 al año' in page and 'Ahorras US$30 al año' in page
+    assert 'US$100 al año' in page and 'Ahorras US$80 al año' in page
     client.send('/cuenta/plan/checkout', status=400, form={'csrf_token': csrf(page), 'interval': 'day'})
     _, page = client.send('/cuenta/plan?activar=1')
     headers, _ = client.send('/cuenta/plan/checkout', status=303,
@@ -243,16 +255,27 @@ def check_journey(origin, data):
     studio.send('/cuenta/plan/seleccionar', status=302,
                 form={'csrf_token': csrf(page), 'plan': 'studio'})
     page = studio.send('/cuenta/plan?activar=1')[1]
-    assert 'Ahorras US$50 al año' in page
+    assert 'Ahorras US$100 al año' in page and 'Aplicar cupón' in page
+    _, page = studio.send('/cuenta/plan/checkout', status=422,
+                          form={'csrf_token': csrf(page), 'interval': 'year',
+                                'discount_code': 'VENCIDO', 'intent': 'apply_coupon'})
+    assert 'No se pudo aplicar el código' in page and 'value="year" checked' in page
+    headers, _ = studio.send('/cuenta/plan/checkout', status=303,
+                             form={'csrf_token': csrf(page), 'interval': 'year',
+                                   'discount_code': 'flow27', 'intent': 'apply_coupon'})
+    assert headers['Location'] == '/cuenta/plan?activar=1'
+    _, page = studio.send(headers['Location'])
+    assert 'Cupón FLOW27 aplicado' in page and 'Total del primer cobro' in page and 'US$100.00' in page
+    assert 'US$200.00 al año' in page and '>Continuar al pago<' in page
     headers, _ = studio.send('/cuenta/plan/checkout', status=303,
                              form={'csrf_token': csrf(page), 'interval': 'year'})
     studio_checkout = headers['Location'].rsplit('/', 1)[1]
-    studio_payment = {'eventType': 'intent.succeeded', 'data': dict(payment, amount_in_cents=25000,
+    studio_payment = {'eventType': 'intent.succeeded', 'data': dict(payment, amount_in_cents=10000,
                                                                    checkout={'id': studio_checkout})}
     webhook(studio, studio_payment, 'msg_studio', status=503)
     webhook(studio, studio_payment, 'msg_studio')
     studio_plan = studio.send('/cuenta/plan')[1]
-    assert 'Tu suscripción está activa en el plan Flow Studio' in studio_plan and 'US$250 al año' in studio_plan
+    assert 'Tu suscripción está activa en el plan Flow Studio' in studio_plan and 'US$200 al año' in studio_plan
     studio.send('/teams')
     studio.send('/api/teams/summary')
     check_jobs(studio, expected_limit=None)

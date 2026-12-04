@@ -264,6 +264,36 @@ label.flow-account-option:hover {
   font-weight: 400;
 }
 
-.flow-account-discount input {
-  margin-block: 6px;
+.flow-account-discount-entry {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.flow-account-discount-entry input {
+  flex: 1 1 120px;
+  width: auto;
+  min-width: 0;
+}
+
+.flow-account-discount-entry .login-btn {
+  width: auto;
+  padding-inline: 12px;
+}
+
+.flow-account-discount-summary dl {
+  display: grid;
+  gap: 4px;
+  margin: 8px 0 0;
+}
+
+.flow-account-discount-summary dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.flow-account-discount-summary dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
 }

@@ -187,7 +187,7 @@ def flow_billing_ready():
 
 
 def create_flow_subscription_checkout(*, tenant_id, email, plan, success_url, cancel_url,
-                                      interval='month', attempt=None, discount_code=None):
+                                      interval='month', attempt=None, discount_code=None, price_cents=None):
     """Create a hosted Flow subscription using the platform account."""
     from .saas import BILLING_INTERVALS, PLANS, plan_price_cents
 
@@ -198,10 +198,11 @@ def create_flow_subscription_checkout(*, tenant_id, email, plan, success_url, ca
     if not details or not tenant_id or not email or interval not in BILLING_INTERVALS:
         return {'ok': False, 'error': 'Revisa la cuenta y el plan seleccionados.'}
 
+    price = plan_price_cents(plan, interval) if price_cents is None else price_cents
     payload = {
         'items': [{
             'name': details['name'],
-            'amount_in_cents': plan_price_cents(plan, interval),
+            'amount_in_cents': price,
             'currency': 'USD',
             'charge_type': 'recurring',
             'billing_interval': interval,
@@ -234,23 +235,24 @@ def create_flow_subscription_checkout(*, tenant_id, email, plan, success_url, ca
         with urlrequest.urlopen(req, timeout=15) as response:
             result = json.loads(response.read().decode('utf-8'))
         if not flow_checkout_url(result) or not result.get('id'):
-            return {'ok': False, 'error': 'Recurrente no devolvió un checkout válido.'}
+            return {'ok': False, 'error': 'No pudimos abrir el pago. Vuelve a intentarlo.'}
+        discount_cents = None
         if discount_code:
-            price = plan_price_cents(plan, interval)
-            if not _flow_checkout_discount(result, price, discount_code):
-                confirmed = get_flow_checkout(result['id'])
-                if confirmed is None:
-                    return {'ok': False, 'error': 'No se pudo verificar el descuento. Puedes reintentar.'}
-                if not _flow_checkout_discount(confirmed, price, discount_code):
-                    return {'ok': False, 'rejected': True,
-                            'error': 'Recurrente no aplicó el código. Revísalo o déjalo vacío para continuar.'}
-        return {'ok': True, 'checkout_id': result['id'], 'checkout_url': result['checkout_url']}
+            confirmed = result if _flow_checkout_discount(result, price, discount_code) else get_flow_checkout(result['id'])
+            if confirmed is None:
+                return {'ok': False, 'error': 'No se pudo verificar el descuento. Puedes reintentar.'}
+            if not _flow_checkout_discount(confirmed, price, discount_code):
+                return {'ok': False, 'rejected': True,
+                        'error': 'No pudimos aplicar el código. Revísalo o déjalo vacío para continuar.'}
+            discount_cents = confirmed['discount']['amount_in_cents']
+        return {'ok': True, 'checkout_id': result['id'], 'checkout_url': result['checkout_url'],
+                'discount_cents': discount_cents}
     except HTTPError as exc:
         if discount_code and exc.code in (400, 422):
             return {'ok': False, 'rejected': True,
                     'error': 'No se pudo aplicar el código. Revisa que esté vigente o déjalo vacío.'}
         return {'ok': False, 'rejected': exc.code in (400, 422),
-                'error': f'Recurrente rechazó el checkout (HTTP {exc.code}).'}
+                'error': 'No pudimos iniciar el pago. Vuelve a intentarlo.'}
     except (URLError, TimeoutError, ValueError, TypeError, KeyError) as exc:
         return {'ok': False, 'error': 'No se pudo confirmar el checkout. Puedes reintentar.'}
 

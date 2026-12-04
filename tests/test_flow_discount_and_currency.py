@@ -1,3 +1,4 @@
+import contextlib
 import io
 import json
 import re
@@ -8,7 +9,7 @@ import pytest
 from src import recurrente
 
 
-@pytest.mark.parametrize(('plan', 'interval', 'price'), [('starter', 'month', 1500), ('studio', 'year', 25000)])
+@pytest.mark.parametrize(('plan', 'interval', 'price'), [('starter', 'month', 1500), ('studio', 'year', 20000)])
 def test_launch_coupon_preserves_renewal_price(monkeypatch, plan, interval, price):
     monkeypatch.setenv('FLOW_RECURRENTE_SECRET_KEY', 'sk_test_flow_only')
     checkout = {
@@ -32,7 +33,7 @@ def test_launch_coupon_preserves_renewal_price(monkeypatch, plan, interval, pric
         tenant_id='test-flow', email='test@example.test', plan=plan, interval=interval,
         discount_code='FLOW27', success_url='https://example.test', cancel_url='https://example.test',
     )
-    assert result['ok']
+    assert result['ok'] and result['discount_cents'] == price // 2
     assert recurrente.get_flow_checkout_subscription(result['checkout_id'], price) == 'su_launch'
     checkout['discount']['amount_in_cents'] -= 1
     assert recurrente.get_flow_checkout_subscription(result['checkout_id'], price) is None
@@ -89,3 +90,33 @@ def test_quote_usd_payment_and_overview(auth_client, monkeypatch):
     new_draft = auth_client.post('/api/quotes/draft', json={'lead_id': 'lead-usd-quote'}).get_json()['quote_id']
     assert app.store.get('quotes', new_draft)['currency'] == 'EUR'
     assert app.store.get('quotes', draft)['currency'] == 'USD'
+
+
+def test_annual_price_keeps_existing_checkout_and_subscription(flask_app):
+    from src import saas
+
+    existing, _ = saas.register_trial('precio-anterior@example.test', 'Prueba de precio')
+    tenant_id = existing['tenant_id']
+    with contextlib.closing(saas._connect()) as connection:
+        connection.execute('''
+            UPDATE flow_accounts
+            SET pending_plan = 'starter', pending_interval = 'year', checkout_attempt = 'old',
+                checkout_id = 'ch_old'
+            WHERE tenant_id = ?
+        ''', (tenant_id,))
+
+    pending = saas.reserve_checkout_plan(tenant_id, 'starter', 'year')
+    assert pending['billing_price_cents'] == 15000
+    assert saas.account_for_checkout('ch_old')['billing_price_cents'] == 15000
+    saas.apply_webhook('evt_price_old', 'intent.succeeded', 'su_old', checkout_id='ch_old')
+    assert saas.account_for_tenant(tenant_id)['billing_price_cents'] == 15000
+
+    fresh, _ = saas.register_trial('precio-nuevo@example.test', 'Prueba de precio nuevo')
+    pending = saas.reserve_checkout_plan(fresh['tenant_id'], 'starter', 'year', 'FLOW27')
+    assert pending['billing_price_cents'] == 10000
+    assert saas.set_pending_checkout(fresh['tenant_id'], pending['checkout_attempt'], 'ch_new', 5000)
+    checkout = saas.account_for_checkout('ch_new')
+    assert checkout['billing_price_cents'] - checkout['pending_discount_cents'] == 5000
+    saas.apply_webhook('evt_price_new', 'intent.succeeded', 'su_new', checkout_id='ch_new')
+    active = saas.account_for_tenant(fresh['tenant_id'])
+    assert active['billing_price_cents'] == 10000 and active['pending_discount_cents'] is None

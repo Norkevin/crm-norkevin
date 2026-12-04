@@ -96,32 +96,43 @@
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           {% if account.pending_plan %}
             <input type="hidden" name="interval" value="{{ pending_interval }}">
-            <p class="flow-account-status">{{ selected_plan.name }} · US${{ price_cents(account.plan, pending_interval) // 100 }} {{ 'al año' if pending_interval == 'year' else 'al mes' }}.</p>
-            {% if account.pending_discount_code %}<p class="flow-account-note">Código para este pago {{ account.pending_discount_code }}.</p>{% endif %}
+            <p class="flow-account-status">{{ selected_plan.name }} · US${{ '%.2f'|format(account.billing_price_cents / 100) }} {{ 'al año' if pending_interval == 'year' else 'al mes' }}.</p>
+            {% if account.pending_discount_cents %}
+              <div class="flow-account-status flow-account-discount-summary" role="status">
+                <strong>Cupón {{ account.pending_discount_code }} aplicado</strong>
+                <dl>
+                  <div><dt>Descuento</dt><dd>−US${{ '%.2f'|format(account.pending_discount_cents / 100) }}</dd></div>
+                  <div><dt>Total del primer cobro</dt><dd><strong>US${{ '%.2f'|format((account.billing_price_cents - account.pending_discount_cents) / 100) }}</strong></dd></div>
+                </dl>
+              </div>
+            {% elif account.pending_discount_code %}
+              <p class="flow-account-note">Código para este pago {{ account.pending_discount_code }}.</p>
+            {% endif %}
           {% else %}
             <fieldset class="flow-account-options">
               <legend>Frecuencia de pago de {{ selected_plan.name }}</legend>
               <label class="flow-account-option">
-                <input type="radio" name="interval" value="month" checked>
+                <input type="radio" name="interval" value="month"{% if selected_interval != 'year' %} checked{% endif %}>
                 <span class="flow-account-option-heading"><strong>Mensual</strong><span>US${{ selected_plan.price_cents // 100 }} al mes</span></span>
               </label>
               <label class="flow-account-option">
-                <input type="radio" name="interval" value="year">
+                <input type="radio" name="interval" value="year"{% if selected_interval == 'year' %} checked{% endif %}>
                 <span>
                   <span class="flow-account-option-heading"><strong>Anual</strong><span>US${{ annual_total // 100 }} al año</span></span>
-                  <span class="flow-account-note">Ahorras US${{ annual_savings // 100 }} al año · dos mensualidades</span>
+                  <span class="flow-account-note">Ahorras US${{ annual_savings // 100 }} al año frente al plan mensual</span>
                 </span>
               </label>
             </fieldset>
             <div class="flow-account-field flow-account-discount">
               <label for="discount-code">Código de descuento <span class="flow-account-note">(opcional)</span></label>
-              <input id="discount-code" name="discount_code" maxlength="64" autocomplete="off"
-                     autocapitalize="characters" spellcheck="false" value="{{ discount_code or '' }}"
-                     aria-describedby="discount-code-help">
-              <span id="discount-code-help" class="flow-account-note">Verás el total con descuento en Recurrente antes de pagar.</span>
+              <div class="flow-account-discount-entry">
+                <input id="discount-code" name="discount_code" maxlength="64" autocomplete="off"
+                       autocapitalize="characters" spellcheck="false" value="{{ discount_code or '' }}">
+                <button class="login-btn" type="submit" name="intent" value="apply_coupon">Aplicar cupón</button>
+              </div>
             </div>
           {% endif %}
-          <button class="login-btn flow-account-primary" type="submit">{{ 'Retomar pago en Recurrente' if account.pending_plan else 'Continuar al pago en Recurrente' }}</button>
+          <button class="login-btn flow-account-primary" type="submit">Continuar al pago</button>
         </form>
         <p class="flow-account-note">Tu plan empieza al confirmar el pago y se renueva cada mes o año según la frecuencia que elijas.</p>
         {% if account.checkout_id %}
@@ -137,10 +148,10 @@
     {% if trial_active %}<p class="login-footer"><a href="{{ url_for('dashboard') }}">Seguir con la prueba gratis</a></p>{% endif %}
   {% elif account.status == 'active' %}
     <p class="flow-account-status is-active">Tu suscripción está activa en el plan {{ selected_plan.name }}.</p>
-    <p class="login-welcome-sub">US${{ price_cents(account.plan, account.billing_interval) // 100 }} {{ 'al año' if account.billing_interval == 'year' else 'al mes' }}.</p>
+    <p class="login-welcome-sub">US${{ (account.billing_price_cents or price_cents(account.plan, account.billing_interval)) // 100 }} {{ 'al año' if account.billing_interval == 'year' else 'al mes' }}.</p>
     <a class="login-btn flow-account-primary" href="{{ url_for('dashboard') }}">Ir a mi espacio de trabajo</a>
   {% elif account.status == 'past_due' %}
-    <p class="login-error">Recurrente no pudo confirmar un cobro. Actualiza el método de pago en Recurrente.</p>
+    <p class="login-error">No pudimos confirmar el último cobro. Contacta a Flow para actualizar tu método de pago.</p>
   {% else %}
     <p class="login-error">Tu suscripción está {{ {'paused': 'en pausa', 'cancelled': 'cancelada'}.get(account.status, 'inactiva') }}. Contacta a Flow para recuperar el acceso.</p>
   {% endif %}

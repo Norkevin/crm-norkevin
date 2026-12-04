@@ -3815,14 +3815,14 @@ def account_plan_page():
     return _render_account_plan(account)
 
 
-def _render_account_plan(account, *, error=None, status=200, discount_code=None):
+def _render_account_plan(account, *, error=None, status=200, discount_code=None, interval='month'):
     trial_ends_at = datetime.fromisoformat(account['trial_ends_at'])
     remaining_seconds = max(0, (trial_ends_at - datetime.now(timezone.utc)).total_seconds())
     days_left = ceil(remaining_seconds / 86400)
     return render_template(
         'cuenta_plan.html', account=account, plans=saas.PLANS, days_left=days_left,
         billing_ready=_flow_billing_ready(), price_cents=saas.plan_price_cents,
-        csrf_token=_new_flow_csrf(), error=error, discount_code=discount_code,
+        csrf_token=_new_flow_csrf(), error=error, discount_code=discount_code, selected_interval=interval,
     ), status
 
 
@@ -3857,8 +3857,12 @@ def flow_billing_checkout():
     plan = account['plan']
     discount_code = (account.get('pending_discount_code') if account['pending_plan']
                      else request.form.get('discount_code', '').strip().upper()) or None
+    applying_coupon = request.form.get('intent') == 'apply_coupon'
+    if applying_coupon and not discount_code:
+        return _render_account_plan(account, status=400, interval=interval, error='Escribe un código de descuento.')
     if discount_code and not re.fullmatch(r'[A-Z0-9][A-Z0-9_-]{0,63}', discount_code):
-        return _render_account_plan(account, status=400, error='Revisa el formato del código de descuento.')
+        return _render_account_plan(account, status=400, interval=interval,
+                                    error='Revisa el formato del código de descuento.')
     pending = saas.reserve_checkout_plan(tenant_id, plan, interval, discount_code)
     if not pending:
         return redirect(url_for('account_plan_page', activar=1))
@@ -3871,7 +3875,8 @@ def flow_billing_checkout():
             return redirect(url_for('account_plan_page', activar=1))
         checkout_url = recurrente.flow_checkout_url(checkout)
         if checkout.get('status') == 'unpaid' and checkout_url:
-            return redirect(checkout_url, code=303)
+            target = url_for('account_plan_page', activar=1) if applying_coupon else checkout_url
+            return redirect(target, code=303)
         return _render_account_plan(pending, status=409,
                                     error='El pago sigue en revisión o está temporalmente inaccesible. Vuelve a intentar en unos segundos.')
     result = recurrente.create_flow_subscription_checkout(
@@ -3881,6 +3886,7 @@ def flow_billing_checkout():
         interval=interval,
         attempt=attempt,
         discount_code=discount_code,
+        price_cents=pending['billing_price_cents'],
         success_url=_flow_external_url('account_plan_page', checkout='return'),
         cancel_url=_flow_external_url('account_plan_page', checkout='cancelled'),
     )
@@ -3889,12 +3895,13 @@ def flow_billing_checkout():
             saas.release_checkout(tenant_id, attempt, None)
             pending = saas.account_for_tenant(tenant_id)
         return _render_account_plan(
-            pending, error=result['error'], discount_code=discount_code,
+            pending, error=result['error'], discount_code=discount_code, interval=interval,
             status=422 if discount_code and result.get('rejected') else 503,
         )
-    if not saas.set_pending_checkout(tenant_id, attempt, result['checkout_id']):
+    if not saas.set_pending_checkout(tenant_id, attempt, result['checkout_id'], result.get('discount_cents')):
         return redirect(url_for('account_plan_page'))
-    return redirect(result['checkout_url'], code=303)
+    target = url_for('account_plan_page', activar=1) if discount_code else result['checkout_url']
+    return redirect(target, code=303)
 
 
 @app.route('/cuenta/plan/cambiar-checkout', methods=['POST'])
@@ -3913,7 +3920,7 @@ def flow_billing_change_checkout():
         checkout = updated or recurrente.get_flow_checkout(checkout_id) or {}
     if not recurrente.flow_checkout_closed(checkout):
         return _render_account_plan(account, status=409,
-                                    error='Recurrente aún no ha cerrado el pago anterior. Puedes retomarlo o volver a intentar en unos segundos.')
+                                    error='El pago anterior sigue abierto. Puedes retomarlo o volver a intentar en unos segundos.')
     saas.release_checkout(tenant_id, account['checkout_attempt'], checkout_id)
     return redirect(url_for('account_plan_page', activar=1))
 
@@ -3938,7 +3945,7 @@ def flow_recurrente_webhook():
         checkout_id = checkout.get('id') if isinstance(checkout, dict) else None
         account = saas.account_for_checkout(checkout_id)
         if account:
-            expected_price = saas.plan_price_cents(account['pending_plan'], account['pending_interval'] or 'month')
+            expected_price = account['billing_price_cents']
             subscription_id = get_flow_checkout_subscription(checkout_id, expected_price)
             if not subscription_id:
                 # Do not mark the event processed until Recurrente can confirm payment.

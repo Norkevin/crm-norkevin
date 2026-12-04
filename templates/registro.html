@@ -24,7 +24,7 @@
               <span class="flow-account-price">US${{ plan.price_cents // 100 }} al mes</span>
             </span>
             {% include "_flow_plan_benefits.html" %}
-            <span class="flow-account-note">US${{ price_cents(key, 'year') // 100 }} al año · ahorras dos mensualidades</span>
+            <span class="flow-account-note">US${{ price_cents(key, 'year') // 100 }} al año · ahorras US${{ (plan.price_cents * 12 - price_cents(key, 'year')) // 100 }}</span>
           </span>
         </label>
       {% endfor %}

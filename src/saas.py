@@ -10,18 +10,18 @@ from datetime import datetime, timedelta, timezone
 from .storage import store
 
 PLANS = {
-    'starter': {'name': 'Flow', 'price_cents': 1500, 'active_job_limit': 20, 'teams': False},
-    'studio': {'name': 'Flow Studio', 'price_cents': 2500, 'active_job_limit': None, 'teams': True},
+    'starter': {'name': 'Flow', 'price_cents': 1500, 'annual_price_cents': 10000, 'active_job_limit': 20, 'teams': False},
+    'studio': {'name': 'Flow Studio', 'price_cents': 2500, 'annual_price_cents': 20000, 'active_job_limit': None, 'teams': True},
 }
 BILLING_INTERVALS = ('month', 'year')
-ANNUAL_CHARGED_MONTHS = 10
+PREVIOUS_ANNUAL_PRICE_CENTS = {'starter': 15000, 'studio': 25000}
 DEFAULTS_VERSION = 2
 
 
 def plan_price_cents(plan, interval):
     if interval not in BILLING_INTERVALS:
         raise ValueError('Intervalo de suscripción inválido.')
-    return PLANS[plan]['price_cents'] * (ANNUAL_CHARGED_MONTHS if interval == 'year' else 1)
+    return PLANS[plan]['annual_price_cents' if interval == 'year' else 'price_cents']
 
 
 def is_staging():
@@ -60,6 +60,8 @@ def _connect():
             pending_interval TEXT,
             checkout_attempt TEXT,
             pending_discount_code TEXT,
+            pending_discount_cents INTEGER,
+            billing_price_cents INTEGER,
             checkout_id TEXT,
             subscription_id TEXT UNIQUE,
             defaults_seeded INTEGER NOT NULL DEFAULT 0,
@@ -72,6 +74,8 @@ def _connect():
         'pending_interval': 'TEXT',
         'checkout_attempt': 'TEXT',
         'pending_discount_code': 'TEXT',
+        'pending_discount_cents': 'INTEGER',
+        'billing_price_cents': 'INTEGER',
     }
     columns = {row['name'] for row in connection.execute('PRAGMA table_info(flow_accounts)')}
     if billing_columns.keys() - columns:
@@ -101,7 +105,16 @@ def _slug(value):
 
 
 def _account(row):
-    return dict(row) if row else None
+    if row is None:
+        return None
+    account = dict(row)
+    if account['billing_price_cents'] is None and (account['pending_plan'] or account['subscription_id']):
+        # Older reservations and subscriptions already agreed to the previous tariffs.
+        plan = account['pending_plan'] or account['plan']
+        interval = (account['pending_interval'] or 'month') if account['pending_plan'] else account['billing_interval']
+        account['billing_price_cents'] = (PREVIOUS_ANNUAL_PRICE_CENTS[plan]
+                                          if interval == 'year' else plan_price_cents(plan, 'month'))
+    return account
 
 
 def account_for_email(email):
@@ -162,7 +175,7 @@ def register_trial(email, company_name, plan='starter'):
             ).fetchone()
             if existing:
                 connection.commit()
-                return dict(existing), False
+                return _account(existing), False
 
             slug = base_slug
             taken_slugs = {item.get('slug') for item in store.list('tenants')}
@@ -226,25 +239,26 @@ def reserve_checkout_plan(tenant_id, plan, interval, discount_code=None):
         return _account(connection.execute('''
             UPDATE flow_accounts
             SET checkout_attempt = CASE WHEN pending_plan IS NULL THEN ? ELSE checkout_attempt END,
+                billing_price_cents = CASE WHEN pending_plan IS NULL THEN ? ELSE billing_price_cents END,
                 pending_plan = ?, pending_interval = ?, pending_discount_code = ?, updated_at = ?
             WHERE tenant_id = ? AND status = 'trialing' AND plan = ?
                 AND subscription_id IS NULL
                 AND (pending_plan IS NULL OR (pending_plan = ? AND COALESCE(pending_interval, 'month') = ?
                     AND pending_discount_code IS ?))
             RETURNING *
-        ''', (uuid.uuid4().hex, plan, interval, discount_code, _now().isoformat(),
+        ''', (uuid.uuid4().hex, plan_price_cents(plan, interval), plan, interval, discount_code, _now().isoformat(),
               tenant_id, plan, plan, interval, discount_code)).fetchone())
 
 
-def set_pending_checkout(tenant_id, attempt, checkout_id):
+def set_pending_checkout(tenant_id, attempt, checkout_id, discount_cents=None):
     with contextlib.closing(_connect()) as connection:
         result = connection.execute('''
             UPDATE flow_accounts
-            SET checkout_id = ?, updated_at = ?
+            SET checkout_id = ?, pending_discount_cents = ?, updated_at = ?
             WHERE tenant_id = ? AND status = 'trialing' AND pending_plan IS NOT NULL
                 AND checkout_attempt IS ?
                 AND (checkout_id IS NULL OR checkout_id = ?)
-        ''', (checkout_id, _now().isoformat(), tenant_id, attempt, checkout_id))
+        ''', (checkout_id, discount_cents, _now().isoformat(), tenant_id, attempt, checkout_id))
         return result.rowcount == 1
 
 
@@ -252,8 +266,8 @@ def release_checkout(tenant_id, attempt, checkout_id):
     with contextlib.closing(_connect()) as connection:
         result = connection.execute('''
             UPDATE flow_accounts
-            SET pending_plan = NULL, pending_interval = NULL, pending_discount_code = NULL, checkout_attempt = NULL,
-                checkout_id = NULL, updated_at = ?
+            SET pending_plan = NULL, pending_interval = NULL, pending_discount_code = NULL,
+                pending_discount_cents = NULL, billing_price_cents = NULL, checkout_attempt = NULL, checkout_id = NULL, updated_at = ?
             WHERE tenant_id = ? AND status = 'trialing' AND pending_plan IS NOT NULL
                 AND checkout_attempt IS ? AND checkout_id IS ? AND subscription_id IS NULL
         ''', (_now().isoformat(), tenant_id, attempt, checkout_id))
@@ -302,7 +316,7 @@ def apply_webhook(event_id, event_type, subscription_id, *, checkout_id=None):
                 UPDATE flow_accounts
                 SET plan = pending_plan, billing_interval = COALESCE(pending_interval, 'month'),
                     status = 'active', subscription_id = ?, pending_plan = NULL, pending_interval = NULL,
-                    pending_discount_code = NULL,
+                    pending_discount_code = NULL, pending_discount_cents = NULL,
                     checkout_attempt = NULL, checkout_id = NULL, updated_at = ?
                 WHERE checkout_id = ? AND pending_plan IS NOT NULL AND status = 'trialing'
             ''', (subscription_id, now, checkout_id))
