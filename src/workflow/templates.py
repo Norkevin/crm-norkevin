@@ -9,6 +9,18 @@ ARQUITECTURA NUEVA (estilo Studio Ninja):
 from .models import Workflow, Step, DueDate, ActionType, TriggerType
 
 
+def _tenant_template_id(tenant_id, template_id):
+    try:
+        from ..storage import store
+        tenant_id = tenant_id or store.current_tenant_id()
+        tenant = store.get('tenants', tenant_id) if tenant_id else None
+        if tenant and tenant.get('saas_managed'):
+            return f'{tenant_id}-{template_id}'
+    except Exception:
+        pass
+    return template_id
+
+
 def _saved_override(workflow_id, tenant_id=None):
     """Si el Workflow Editor guardo una edicion para este workflow, la
     devuelve. Si no, None (se usa el template por defecto hardcodeado).
@@ -46,7 +58,7 @@ def LEAD_WORKFLOW(tenant_id=None) -> Workflow:
                 name='Envio de paquetes',
                 description='Email automatico con nuestros paquetes de bodas',
                 action_type=ActionType.SEND_EMAIL,
-                email_template_id='tpl-paquetes',
+                email_template_id=_tenant_template_id(tenant_id, 'tpl-paquetes'),
                 due_date=DueDate(mode='after_creation', amount=3, unit='hours', relative_to='lead_created'),
             ),
             Step(
@@ -54,7 +66,7 @@ def LEAD_WORKFLOW(tenant_id=None) -> Workflow:
                 name='Seguimiento cliente',
                 description='Email de seguimiento',
                 action_type=ActionType.SEND_EMAIL,
-                email_template_id='tpl-seguimiento',
+                email_template_id=_tenant_template_id(tenant_id, 'tpl-seguimiento'),
                 due_date=DueDate(mode='after_creation', amount=7, unit='days', relative_to='lead_created'),
             ),
             Step(
@@ -62,7 +74,7 @@ def LEAD_WORKFLOW(tenant_id=None) -> Workflow:
                 name='Levanta muertos',
                 description='Email para re-enganchar leads sin respuesta',
                 action_type=ActionType.SEND_EMAIL,
-                email_template_id='tpl-levanta-muertos',
+                email_template_id=_tenant_template_id(tenant_id, 'tpl-levanta-muertos'),
                 due_date=DueDate(mode='after_creation', amount=30, unit='days', relative_to='lead_created'),
             ),
             Step(
@@ -70,7 +82,7 @@ def LEAD_WORKFLOW(tenant_id=None) -> Workflow:
                 name='Seguimiento final',
                 description='Ultimo intento de cierre',
                 action_type=ActionType.SEND_EMAIL,
-                email_template_id='tpl-levanta-muertos',  # reusamos template
+                email_template_id=_tenant_template_id(tenant_id, 'tpl-levanta-muertos'),  # reusamos template
                 due_date=DueDate(mode='after_creation', amount=90, unit='days', relative_to='lead_created'),
             ),
         ],
@@ -102,7 +114,7 @@ def PRODUCTION_WORKFLOW(tenant_id=None) -> Workflow:
                 name='Reserva confirmada',
                 description='Email de bienvenida y reserva',
                 action_type=ActionType.SEND_EMAIL,
-                email_template_id='tpl-reserva',
+                email_template_id=_tenant_template_id(tenant_id, 'tpl-reserva'),
                 due_date=DueDate(mode='after_creation', amount=1, unit='days', relative_to='job_created'),
             ),
             Step(
@@ -110,7 +122,7 @@ def PRODUCTION_WORKFLOW(tenant_id=None) -> Workflow:
                 name='Firma de contrato',
                 description='Enviar contrato para firma',
                 action_type=ActionType.SEND_CONTRACT,
-                email_template_id='tpl-contrato',
+                email_template_id=_tenant_template_id(tenant_id, 'tpl-contrato'),
                 due_date=DueDate(mode='after_creation', amount=3, unit='days', relative_to='job_created'),
             ),
             Step(
@@ -118,7 +130,7 @@ def PRODUCTION_WORKFLOW(tenant_id=None) -> Workflow:
                 name='Cuestionario cliente',
                 description='Cuestionario pre-boda',
                 action_type=ActionType.SEND_QUESTIONNAIRE,
-                email_template_id='tpl-cuestionario',
+                email_template_id=_tenant_template_id(tenant_id, 'tpl-cuestionario'),
                 due_date=DueDate(mode='after_event', amount=1, unit='months', relative_to='before_boda'),
             ),
             Step(
@@ -126,7 +138,7 @@ def PRODUCTION_WORKFLOW(tenant_id=None) -> Workflow:
                 name='Envio de galeria',
                 description='Enviar galeria de fotos al cliente',
                 action_type=ActionType.SEND_GALLERY,
-                email_template_id='tpl-galeria',
+                email_template_id=_tenant_template_id(tenant_id, 'tpl-galeria'),
                 due_date=DueDate(mode='after_event', amount=2, unit='months', relative_to='after_boda'),
             ),
             Step(
@@ -134,7 +146,7 @@ def PRODUCTION_WORKFLOW(tenant_id=None) -> Workflow:
                 name='Pedir review Google',
                 description='Pedir review en Google',
                 action_type=ActionType.SEND_EMAIL,
-                email_template_id='tpl-review',
+                email_template_id=_tenant_template_id(tenant_id, 'tpl-review'),
                 due_date=DueDate(mode='after_event', amount=1, unit='months', relative_to='after_boda'),
             ),
             Step(

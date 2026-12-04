@@ -101,6 +101,12 @@
       <h4>Datos de la empresa</h4>
       <p>Nombre, correo, telefono y moneda.</p>
     </button>
+    {% if current_tenant.saas_managed %}
+    <a class="settings-tile clickable" href="{{ url_for('account_plan_page') }}">
+      <h4>Tu plan de Flow</h4>
+      <p>Consulta tu prueba y estado de suscripción.</p>
+    </a>
+    {% endif %}
     <div class="settings-tile clickable" style="cursor:default;">
       <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"/></svg>
       <h4>Configuración de correo</h4>

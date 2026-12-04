@@ -79,7 +79,7 @@
       <div class="login-error">Google no está configurado todavía en el servidor.</div>
       {% endif %}
 
-      <div class="login-footer">Acceso restringido a cuentas autorizadas</div>
+      {% if signup_enabled %}<div class="login-footer">¿Nuevo en Flow? <a href="/registro">Crea tu cuenta y prueba 30 días</a></div>{% endif %}
     </div>
   </div>
 </div>

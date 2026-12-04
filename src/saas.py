@@ -1,0 +1,275 @@
+"""Public signup, account trials, plans, and billing state for Flow."""
+import contextlib
+import os
+import re
+import sqlite3
+import unicodedata
+import uuid
+from datetime import datetime, timedelta, timezone
+
+from .storage import store
+
+PLANS = {
+    'starter': {'name': 'Flow', 'price_cents': 1500, 'active_job_limit': 20},
+    'studio': {'name': 'Flow Studio', 'price_cents': 2500, 'active_job_limit': None},
+}
+
+
+def is_staging():
+    return os.environ.get('FLOW_STAGING') == '1'
+
+
+def signup_enabled():
+    return os.environ.get('FLOW_SIGNUP_ENABLED') == '1'
+
+
+def signup_allowed(email):
+    if not is_staging():
+        return True
+    allowed = os.environ.get('FLOW_SIGNUP_ALLOWED_EMAILS', '').lower().split(',')
+    return (email or '').strip().lower() in {item.strip() for item in allowed if item.strip()}
+
+
+def _db_path():
+    return os.path.join(store.data_dir, 'flow_accounts.sqlite3')
+
+
+def _connect():
+    connection = sqlite3.connect(_db_path(), timeout=30, isolation_level=None)
+    connection.row_factory = sqlite3.Row
+    connection.execute('PRAGMA busy_timeout = 30000')
+    connection.execute('''
+        CREATE TABLE IF NOT EXISTS flow_accounts (
+            email TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL UNIQUE,
+            slug TEXT NOT NULL UNIQUE,
+            plan TEXT NOT NULL,
+            status TEXT NOT NULL,
+            trial_ends_at TEXT NOT NULL,
+            pending_plan TEXT,
+            checkout_id TEXT,
+            subscription_id TEXT UNIQUE,
+            defaults_seeded INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+    ''')
+    connection.execute('''
+        CREATE TABLE IF NOT EXISTS flow_webhook_events (
+            event_id TEXT PRIMARY KEY,
+            received_at TEXT NOT NULL
+        )
+    ''')
+    return connection
+
+
+def _now():
+    return datetime.now(timezone.utc)
+
+
+def _slug(value):
+    value = unicodedata.normalize('NFKD', value).encode('ascii', 'ignore').decode()
+    value = re.sub(r'[^a-zA-Z0-9]+', '-', value.lower()).strip('-')
+    return value[:48] or 'mi-estudio'
+
+
+def _account(row):
+    return dict(row) if row else None
+
+
+def account_for_email(email):
+    email = (email or '').strip().lower()
+    if not email:
+        return None
+    with contextlib.closing(_connect()) as connection:
+        return _account(connection.execute(
+            'SELECT * FROM flow_accounts WHERE email = ?', (email,)
+        ).fetchone())
+
+
+def account_for_tenant(tenant_id):
+    if not tenant_id:
+        return None
+    with contextlib.closing(_connect()) as connection:
+        return _account(connection.execute(
+            'SELECT * FROM flow_accounts WHERE tenant_id = ?', (tenant_id,)
+        ).fetchone())
+
+
+def account_for_checkout(checkout_id):
+    if not isinstance(checkout_id, str) or not checkout_id:
+        return None
+    with contextlib.closing(_connect()) as connection:
+        return _account(connection.execute('''
+            SELECT * FROM flow_accounts WHERE checkout_id = ? AND pending_plan IS NOT NULL
+        ''', (checkout_id,)).fetchone())
+
+
+def register_trial(email, company_name, plan='starter'):
+    email = (email or '').strip().lower()
+    company_name = (company_name or '').strip()[:80] or 'Mi estudio'
+    if plan not in PLANS:
+        plan = 'starter'
+    if not email or len(email) > 254 or '@' not in email:
+        raise ValueError('Google no devolvió un correo válido.')
+
+    now = _now()
+    tenant_id = 'flow-' + uuid.uuid4().hex
+    base_slug = _slug(company_name)
+    with contextlib.closing(_connect()) as connection:
+        connection.execute('BEGIN IMMEDIATE')
+        try:
+            existing = connection.execute(
+                'SELECT * FROM flow_accounts WHERE email = ?', (email,)
+            ).fetchone()
+            if existing:
+                connection.commit()
+                return dict(existing), False
+
+            slug = base_slug
+            taken_slugs = {item.get('slug') for item in store.list('tenants')}
+            while slug in taken_slugs or connection.execute(
+                'SELECT 1 FROM flow_accounts WHERE slug = ?', (slug,)
+            ).fetchone():
+                slug = f'{base_slug}-{uuid.uuid4().hex[:5]}'
+
+            trial_ends_at = (now + timedelta(days=30)).isoformat()
+            connection.execute('''
+                INSERT INTO flow_accounts
+                    (email, tenant_id, slug, plan, status, trial_ends_at, created_at, updated_at)
+                VALUES (?, ?, ?, ?, 'trialing', ?, ?, ?)
+            ''', (email, tenant_id, slug, plan, trial_ends_at, now.isoformat(), now.isoformat()))
+
+            store.upsert('tenants', {
+                'id': tenant_id,
+                'slug': slug,
+                'name': company_name,
+                'logo_letter': company_name[0].upper(),
+                'color': '#2F7D73',
+                'active': True,
+                'currency': 'GTQ',
+                'language': 'es',
+                'login_email': email,
+                'saas_managed': True,
+                'owner_user_email': email,
+            })
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+    return account_for_email(email), True
+
+
+def ensure_account_defaults(tenant_id, company_name, email):
+    from json import load
+
+    settings = store.get_tenant_dict('settings', tenant_id=tenant_id)
+    company = settings.setdefault('company', {})
+    company.setdefault('name', company_name or 'Mi estudio')
+    company.setdefault('email', email)
+    company.setdefault('currency', 'GTQ')
+    store.save_tenant_dict('settings', settings, tenant_id=tenant_id)
+
+    seed_path = os.path.join(os.path.dirname(os.path.dirname(__file__)),
+                             'data', 'seeds', 'email_templates.customer.json')
+    with open(seed_path, 'r', encoding='utf-8') as seed_file:
+        templates = load(seed_file)
+    for template in templates:
+        template['id'] = f'{tenant_id}-{template["id"]}'
+        template['tenant_id'] = tenant_id
+    store.upsert_many('email_templates', templates)
+
+
+def reserve_checkout_plan(tenant_id, plan):
+    with contextlib.closing(_connect()) as connection:
+        result = connection.execute('''
+            UPDATE flow_accounts SET pending_plan = ?, updated_at = ?
+            WHERE tenant_id = ? AND status = 'trialing' AND plan = ?
+                AND subscription_id IS NULL AND (pending_plan IS NULL OR pending_plan = ?)
+        ''', (plan, _now().isoformat(), tenant_id, plan, plan))
+        return result.rowcount == 1
+
+
+def set_pending_checkout(tenant_id, plan, checkout_id):
+    with contextlib.closing(_connect()) as connection:
+        result = connection.execute('''
+            UPDATE flow_accounts
+            SET checkout_id = ?, updated_at = ?
+            WHERE tenant_id = ? AND status = 'trialing' AND pending_plan = ?
+                AND (checkout_id IS NULL OR checkout_id = ?)
+        ''', (checkout_id, _now().isoformat(), tenant_id, plan, checkout_id))
+        return result.rowcount == 1
+
+
+def select_trial_plan(tenant_id, plan):
+    if plan not in PLANS:
+        return None
+    with contextlib.closing(_connect()) as connection:
+        connection.execute('''
+            UPDATE flow_accounts SET plan = ?, updated_at = ?
+            WHERE tenant_id = ? AND status IN ('trialing', 'expired')
+                AND subscription_id IS NULL AND pending_plan IS NULL
+        ''', (plan, _now().isoformat(), tenant_id))
+        return _account(connection.execute(
+            'SELECT * FROM flow_accounts WHERE tenant_id = ?', (tenant_id,)
+        ).fetchone())
+
+
+def mark_defaults_seeded(tenant_id):
+    with contextlib.closing(_connect()) as connection:
+        connection.execute(
+            'UPDATE flow_accounts SET defaults_seeded = 1 WHERE tenant_id = ?',
+            (tenant_id,),
+        )
+
+
+def apply_webhook(event_id, event_type, subscription_id, *, checkout_id=None):
+    now = _now().isoformat()
+
+    with contextlib.closing(_connect()) as connection:
+        connection.execute('BEGIN IMMEDIATE')
+        if connection.execute(
+            'SELECT 1 FROM flow_webhook_events WHERE event_id = ?', (event_id,)
+        ).fetchone():
+            connection.commit()
+            return False
+        connection.execute(
+            'INSERT INTO flow_webhook_events (event_id, received_at) VALUES (?, ?)',
+            (event_id, now),
+        )
+
+        if event_type == 'intent.succeeded' and checkout_id:
+            connection.execute('''
+                UPDATE flow_accounts
+                SET plan = pending_plan, status = 'active', subscription_id = ?, pending_plan = NULL,
+                    checkout_id = NULL, updated_at = ?
+                WHERE checkout_id = ? AND pending_plan IS NOT NULL AND status = 'trialing'
+            ''', (subscription_id, now, checkout_id))
+        elif event_type in ('subscription.past_due', 'subscription.pause',
+                             'subscription.cancel') and subscription_id:
+            status = {
+                'subscription.past_due': 'past_due',
+                'subscription.pause': 'paused',
+                'subscription.cancel': 'cancelled',
+            }[event_type]
+            connection.execute('''
+                UPDATE flow_accounts SET status = ?, updated_at = ?
+                WHERE subscription_id = ?
+            ''', (status, now, subscription_id))
+        elif event_type in ('subscription.unpause', 'subscription.reactivate') and subscription_id:
+            connection.execute('''
+                UPDATE flow_accounts SET status = 'active', updated_at = ?
+                WHERE subscription_id = ?
+            ''', (now, subscription_id))
+        connection.commit()
+    return True
+
+
+def trial_expired(account):
+    if not account or account.get('status') != 'trialing':
+        return False
+    try:
+        end = datetime.fromisoformat(account['trial_ends_at'])
+    except (KeyError, TypeError, ValueError):
+        return True
+    return _now() >= end

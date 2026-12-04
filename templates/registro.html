@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Crear cuenta · Flow</title>
+  <link rel="stylesheet" href="/static/flow-tokens.css?v=20261005-modern">
+  <link rel="stylesheet" href="/static/client-design.css?v=20261005-modern">
+  <style>
+    body{background:#f4f6f5;margin:0;color:#172522;font:16px/1.5 system-ui,sans-serif}
+    main{max-width:620px;margin:5vh auto;padding:24px}
+    .card{background:white;border:1px solid #dfe7e3;border-radius:20px;padding:clamp(24px,5vw,44px);box-shadow:0 18px 52px #17382b12}
+    img{width:120px;height:auto}.eyebrow{color:#52746b;font-size:.8rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase}
+    h1{font-size:clamp(2rem,6vw,2.8rem);line-height:1.08;margin:.5rem 0 1rem;letter-spacing:-.04em}
+    .muted{color:#596d67}.plans{display:grid;gap:12px;margin:22px 0}.plan{border:1px solid #dfe7e3;border-radius:12px;padding:16px;display:grid;grid-template-columns:20px 1fr;gap:12px;cursor:pointer}.plan:has(input:checked){border-color:#28766b;background:#f1f8f6}
+    .plan input{margin-top:5px;accent-color:#28766b}.plan strong{display:block}.plan span{color:#596d67;font-size:.92rem}
+    label.name{display:block;font-weight:650;margin-top:18px}input[type=text]{box-sizing:border-box;width:100%;margin-top:7px;border:1px solid #ccd8d3;border-radius:9px;padding:12px;font:inherit}
+    button{width:100%;border:0;border-radius:10px;background:#216d62;color:white;font:inherit;font-weight:700;padding:14px;cursor:pointer}
+    button:hover{background:#18594f}.error{padding:12px;background:#fff2ef;border-radius:9px;color:#922d1d}.fine{font-size:.86rem;color:#596d67;margin:16px 0 0}
+    @media(max-width:520px){main{padding:12px;margin:2vh auto}.card{padding:24px}}
+  </style>
+</head>
+<body>
+  <main><section class="card" aria-labelledby="title">
+    <img src="/static/logo-flow-crm-dark.png" alt="Flow">
+    <p class="eyebrow">Para estudios de fotografía y video</p>
+    <h1 id="title">Empieza con tu propio Flow</h1>
+    <p class="muted">Organiza clientes, propuestas, contratos, trabajos y pagos en un solo lugar.</p>
+    {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+    <form method="post" action="/registro">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label class="name" for="company_name">Nombre de tu estudio</label>
+      <input id="company_name" name="company_name" type="text" maxlength="80" required autocomplete="organization" placeholder="Ejemplo Foto Studio">
+      <div class="plans" role="radiogroup" aria-label="Plan después de la prueba gratuita">
+        <label class="plan"><input type="radio" name="plan" value="starter" checked><span><strong>Flow · US$15 al mes</strong>Hasta 20 trabajos activos y una cuenta de acceso.</span></label>
+        <label class="plan"><input type="radio" name="plan" value="studio"><span><strong>Flow Studio · US$25 al mes</strong>Trabajos activos ilimitados y una cuenta de acceso.</span></label>
+      </div>
+      <button type="submit">Crear cuenta con Google</button>
+      <p class="fine">30 días gratis. No pedimos tarjeta para empezar. Tu plan inicia después de la prueba cuando confirmes el pago.</p>
+    </form>
+  </section></main>
+</body>
+</html>

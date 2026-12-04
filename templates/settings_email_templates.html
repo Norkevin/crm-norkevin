@@ -98,7 +98,7 @@
 <script>
 async function sendDesignProposal(button) {
   const templates = {{ templates|tojson }};
-  const template = templates.find(t => t.name === 'Envio De Galeria Norkevin') || templates[0];
+  const template = {% if not current_tenant.saas_managed %}templates.find(t => t.name === 'Envio De Galeria Norkevin') || {% endif %}templates[0];
   const progress = document.getElementById('sample-progress');
   if (!template) return;
   button.disabled = true;
@@ -170,8 +170,12 @@ function restoreTemplate(id) {
     .then(() => location.reload()).catch(error => flashToast(error.message, 'error'));
 }
 function deleteTemplate(id, name) {
+  {% if current_tenant.saas_managed %}
+  const replacement = null;
+  {% else %}
   const replacements = {'Questionnaire email template': 'Formulario Norkevin', 'COTIZACION NORKEVIN (alternativa)': 'COTIZACION NORKEVIN', 'Paquetes de boda Norkevin (dolares)': 'Paquetes de boda Norkevin'};
   const replacement = {{ templates|tojson }}.find(t => t.name === replacements[name]);
+  {% endif %}
   fetch('/api/settings/email-templates/' + id, { method: 'DELETE', headers: {'Content-Type':'application/json'}, body: JSON.stringify({replacement_id: replacement ? replacement.id : null}) })
     .then(function(r) { return r.json(); })
     .then(function(data) {

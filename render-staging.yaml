@@ -1,0 +1,47 @@
+services:
+  - type: web
+    name: flowingcrm-staging
+    runtime: python
+    branch: codex/flow-staging
+    plan: starter
+    autoDeployTrigger: "off"
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn --worker-class gthread --workers 1 --threads 8 --timeout 90 --bind 0.0.0.0:$PORT wsgi:app
+    healthCheckPath: /login
+    disk:
+      name: flowingcrm-staging-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      - key: CRM_DATA_DIR
+        value: /var/data
+      - key: FLASK_SECRET
+        generateValue: true
+      - key: FLOW_STAGING
+        value: "1"
+      - key: FLOW_SIGNUP_ENABLED
+        value: "1"
+      - key: FLOW_SIGNUP_ALLOWED_EMAILS
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: FLOW_RECURRENTE_SECRET_KEY
+        sync: false
+      - key: FLOW_RECURRENTE_WEBHOOK_SECRET
+        sync: false
+      - key: OUTBOUND_EMAIL_ENABLED
+        value: "0"
+      - key: DISABLE_OUTBOUND_EMAIL
+        value: "1"
+      - key: ENABLE_REMINDER_SCHEDULER
+        value: "0"
+      - key: ENABLE_WORKFLOW_QUEUE
+        value: "0"
+      - key: FLOW_MOBILE_ENABLED
+        value: "0"
+      - key: FLOW_TEAMS_ENABLED
+        value: "0"

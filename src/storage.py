@@ -360,7 +360,7 @@ class JsonStore:
         with _lock_for_path(path):
             if not os.path.exists(path):
                 return []
-            mtime = os.path.getmtime(path)
+            mtime = os.stat(path).st_mtime_ns
             cached = self._cache.get(table)
             if cached and cached[0] == mtime:
                 return copy.deepcopy(cached[1])
@@ -387,7 +387,7 @@ class JsonStore:
         """Serialize a multi-table edit and restore its data on an exception.
 
         Like the existing file locks, this covers threads in one process.
-        Render runs one sync worker; multiple writers require a database transaction.
+        Render runs one worker with threads; multiple worker processes require a database transaction.
         This is rollback on errors, not crash-safe cross-file atomicity.
         """
         tables = sorted(set(tables))
@@ -542,6 +542,44 @@ class JsonStore:
         # perdido), ademas de las carreras de archivo.
         with _lock_for_path(self._path(table)):
             return self._upsert_locked(table, record)
+
+    def upsert_many(self, table, new_records):
+        """Upsert a group with one locked read and write."""
+        with _lock_for_path(self._path(table)):
+            scoped = table in TENANT_SCOPED_TABLES
+            aislar, tenant_id = self._tenant_scope() if scoped else (False, None)
+            if scoped and aislar and not tenant_id:
+                raise TenantMismatchError(
+                    f"No se puede escribir en '{table}' sin una cuenta activa."
+                )
+            records = self._read_raw(table)
+            indexes = {item.get('id'): index for index, item in enumerate(records)}
+            saved = []
+            for incoming in new_records:
+                record = dict(incoming)
+                if scoped and tenant_id:
+                    record_tenant = record.get('tenant_id')
+                    if record_tenant and record_tenant != tenant_id:
+                        raise TenantMismatchError(
+                            f"No se puede escribir en '{table}' para otra cuenta."
+                        )
+                    record['tenant_id'] = tenant_id
+                index = indexes.get(record.get('id'))
+                if index is None:
+                    indexes[record.get('id')] = len(records)
+                    records.append(record)
+                else:
+                    owner = records[index].get('tenant_id')
+                    if scoped and tenant_id and owner and owner != tenant_id:
+                        raise TenantMismatchError(
+                            f"El registro '{record.get('id')}' pertenece a otra cuenta."
+                        )
+                    records[index].update(record)
+                    record = records[index]
+                saved.append(record)
+            if saved:
+                self._save(table, records)
+            return saved
 
     def _upsert_locked(self, table, record):
         scoped = table in TENANT_SCOPED_TABLES

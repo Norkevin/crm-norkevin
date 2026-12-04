@@ -7,6 +7,8 @@ from urllib.parse import quote as url_quote, urlsplit
 import re
 import hmac
 import hashlib
+import json
+from math import ceil
 import time
 import threading
 import logging
@@ -27,16 +29,33 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__)))
 from src.workflow import WorkflowEngine, LEAD_WORKFLOW, PRODUCTION_WORKFLOW
 from src.workflow.models import StepStatus, WorkflowStatus, TriggerType
-from src.storage import store, log_security_event, TenantMismatchError
+from src.storage import store, log_security_event, TenantMismatchError, _lock_for_path
+from src import saas
 from src import public_links, public_tokens, quote_numbering
 from src.contract_templates import STANDARD_CLAUSES, contract_is_signed, validated_clauses
 from src.travel import TravelService, public_venue_catalog
 from src.place_search import google_places_enabled, google_place_suggestions, valid_place_query, SearchLimitReached, SearchUnavailable
 from src.travel_mail import compose_travel, content_digest, legacy_travel_conflict, package_link_keys, strip_travel_block
-from src.tenant_brand_map import display_name_for_tenant as _brand_display_name_for_tenant
+from src.tenant_brand_map import display_name_for_tenant as _canonical_brand_name
 from src.lead_intake import lead_intake, ESTIMATED_BUDGETS, PREVIOUS_ESTIMATED_BUDGETS
 
 travel_service = TravelService(store)
+
+
+class PlanLimitReached(Exception):
+    pass
+
+
+def _brand_display_name_for_tenant(tenant_id, safe_default='(empresa sin identificar)'):
+    known_name = _canonical_brand_name(tenant_id, safe_default='')
+    if known_name:
+        return known_name
+    tenant = store.get('tenants', tenant_id) if tenant_id else None
+    if tenant and tenant.get('saas_managed'):
+        company = store.get_tenant_dict('settings', tenant_id=tenant_id).get('company') or {}
+        return company.get('name') or tenant.get('name') or safe_default
+    return safe_default
+
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -119,8 +138,9 @@ def _bootstrap_default_email_templates():
     _bootstrap_seed_table('email_templates')
 
 
-_bootstrap_default_email_templates()
-_bootstrap_seed_table('packages')
+if not saas.is_staging():
+    _bootstrap_default_email_templates()
+    _bootstrap_seed_table('packages')
 
 app = Flask(__name__)
 app.jinja_env.filters['lead_intake'] = lead_intake
@@ -367,7 +387,12 @@ def _tenant_for_login_email(email):
     email = (email or '').strip().lower()
     if not email:
         return None
+    account = saas.account_for_email(email)
+    if account:
+        return store.get('tenants', account['tenant_id'])
     for tenant in store.list('tenants'):
+        if tenant.get('saas_managed'):
+            continue
         if (tenant.get('login_email') or '').strip().lower() == email:
             return tenant
     return None
@@ -500,7 +525,12 @@ def upsert_lead(lead):
     return store.upsert('leads', lead)
 
 def upsert_job(job):
-    return store.upsert('jobs', job)
+    tenant_id = job.get('tenant_id') or get_current_tenant_id()
+    tenant = store.get('tenants', tenant_id) if tenant_id else None
+    with _lock_for_path(store._path('jobs')):
+        if tenant and tenant.get('saas_managed'):
+            ensure_job_capacity(tenant_id, job=job)
+        return store.upsert('jobs', job)
 
 
 def _norm_email(value):
@@ -689,6 +719,8 @@ def _render_message_template(text, *, client=None, lead=None, job=None, partner_
     replacements = {
         '{{nombre}}': name,
         '{{ nombre }}': name,
+        '{{nombre_estudio}}': company_name,
+        '{{ nombre_estudio }}': company_name,
         '{{fecha_boda}}': boda_date or '{{fecha_boda}}',
         '{{ fecha_boda }}': boda_date or '{{ fecha_boda }}',
         '{{job_date}}': boda_date or '{{job_date}}',
@@ -2093,6 +2125,7 @@ def _convert_lead_to_job(lead, quote=None, status='Confirmado', create_payments=
 
     tenant_id = lead.get('tenant_id') or get_current_tenant_id()
     lead_id = lead.get('id')
+    ensure_job_capacity(tenant_id, lead_id=lead_id, force_new=True)
 
     if not lead_id:
         # Sin lead_id no hay identidad de conversion que registrar.
@@ -3118,8 +3151,8 @@ def api_gallery_job_search():
 import re as _re_auth
 
 PUBLIC_EXACT_PATHS = {
-    '/login', '/logout', '/dev/login', '/teams-portal/login', '/contacto', '/api/leads/nuevo', '/captacion', '/api/captacion',
-    '/api/captacion/places',
+    '/login', '/registro', '/logout', '/dev/login', '/teams-portal/login', '/contacto', '/api/leads/nuevo', '/captacion', '/api/captacion',
+    '/api/captacion/places', '/webhooks/recurrente',
     '/api/integrations/gallery/jobs',
     '/manifest.webmanifest', '/service-worker.js', '/offline.html',
 }
@@ -3433,6 +3466,15 @@ def _require_login():
         # renderizar pantallas con una sesion corrupta y la "autocuramos"
         # enviando al login otra vez en lugar de responder 500.
         if tenant and user_email and (not tenant_login_email or tenant_login_email == user_email):
+            account = saas.account_for_tenant(tenant_id) if tenant.get('saas_managed') else None
+            plan_page = request.path.startswith('/cuenta/plan')
+            setup_page = request.path == '/onboarding'
+            if account and not (plan_page or setup_page) and (
+                    account.get('status') not in ('trialing', 'active', 'past_due')
+                    or saas.trial_expired(account)):
+                if request.path.startswith('/api/'):
+                    return jsonify({'ok': False, 'error': 'Tu prueba terminó. Elige un plan para continuar.'}), 402
+                return redirect(url_for('account_plan_page'))
             return None
 
         # Mismo bootstrap de un solo uso que auth_google_login_callback: si
@@ -3480,9 +3522,18 @@ def _reject_cross_site_owner_changes():
 
 
 def _login_redirect_uri():
+    if saas.is_staging() and os.environ.get('RENDER_EXTERNAL_URL'):
+        return _flow_external_url('auth_google_login_callback')
     host = request.host
     scheme = 'http' if host.startswith('127.0.0.1') or host.startswith('localhost') else 'https'
     return f'{scheme}://{host}' + url_for('auth_google_login_callback')
+
+
+def _flow_external_url(endpoint, **params):
+    staging_url = os.environ.get('RENDER_EXTERNAL_URL', '') if saas.is_staging() else ''
+    if staging_url:
+        return staging_url.rstrip('/') + url_for(endpoint, **params)
+    return url_for(endpoint, _external=True, **params)
 
 
 @app.route('/manifest.webmanifest')
@@ -3518,6 +3569,7 @@ def login_page():
     response = make_response(render_template(
         'login.html',
         google_configured=google_login.is_configured(),
+        signup_enabled=saas.signup_enabled(),
         next_path=request.args.get('next', '/dashboard')
     ))
     response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
@@ -3569,7 +3621,15 @@ def auth_google_login_callback():
     except Exception as exc:
         return redirect(url_for('login_page', error=str(exc)))
 
+    signup = session.pop('flow_signup', None)
     tenant = _tenant_for_login_email(email)
+    new_account = False
+    if not tenant and signup:
+        if not saas.signup_enabled() or not saas.signup_allowed(email):
+            return redirect(url_for('login_page', error='cuenta_no_autorizada'))
+        account, new_account = saas.register_trial(
+            email, signup.get('company_name'), signup.get('plan', 'starter'))
+        tenant = store.get('tenants', account['tenant_id']) if account else None
     if not tenant:
         # Bootstrap de un solo uso: produccion todavia puede tener el
         # tenants.json viejo (sin login_email) la primera vez que este
@@ -3601,7 +3661,12 @@ def auth_google_login_callback():
     session['user_picture'] = picture
     session['tenant_id'] = tenant['id']
     session.permanent = True
-    next_path = session.pop('login_next', '/dashboard')
+    account = saas.account_for_tenant(tenant['id'])
+    if account and not account.get('defaults_seeded'):
+        saas.ensure_account_defaults(tenant['id'], tenant.get('name'), email)
+        saas.mark_defaults_seeded(tenant['id'])
+    needs_onboarding = bool(tenant.get('saas_managed') and not tenant.get('onboarding_complete'))
+    next_path = '/onboarding' if new_account or needs_onboarding else session.pop('login_next', '/dashboard')
     return redirect(_safe_return_path(next_path))
 
 
@@ -3611,6 +3676,165 @@ def logout():
     revoke_browser(app, store)
     session.clear()
     return redirect(url_for('login_page'))
+
+
+def _new_flow_csrf():
+    import secrets
+    token = secrets.token_urlsafe(24)
+    session['flow_csrf'] = token
+    return token
+
+
+def _check_flow_csrf():
+    supplied = request.form.get('csrf_token', '')
+    expected = session.pop('flow_csrf', '')
+    if not expected or not hmac.compare_digest(supplied, expected):
+        abort(403)
+
+
+@app.route('/registro', methods=['GET', 'POST'])
+def signup_page():
+    if not saas.signup_enabled():
+        abort(404)
+    if session.get('logged_in'):
+        return redirect(url_for('dashboard'))
+    if request.method == 'POST':
+        _check_flow_csrf()
+        company_name = (request.form.get('company_name') or '').strip()[:80]
+        if not company_name:
+            return render_template('registro.html', csrf_token=_new_flow_csrf(),
+                                   error='Escribe el nombre de tu estudio.'), 400
+        plan = request.form.get('plan', 'starter')
+        if plan not in saas.PLANS:
+            return render_template('registro.html', csrf_token=_new_flow_csrf(),
+                                   error='Elige uno de los planes disponibles.'), 400
+        session['flow_signup'] = {'company_name': company_name, 'plan': plan}
+        return redirect(url_for('auth_google_login_start', next='/onboarding'))
+    return render_template('registro.html', csrf_token=_new_flow_csrf(), error=None)
+
+
+@app.route('/onboarding', methods=['GET', 'POST'])
+def onboarding_page():
+    tenant_id = get_current_tenant_id()
+    tenant = store.get('tenants', tenant_id) if tenant_id else None
+    if not tenant or not tenant.get('saas_managed'):
+        return redirect(url_for('dashboard'))
+    settings = store.get_tenant_dict('settings', tenant_id=tenant_id)
+    company = settings.setdefault('company', {})
+    if request.method == 'POST':
+        _check_flow_csrf()
+        name = (request.form.get('company_name') or '').strip()[:80]
+        if not name:
+            return render_template('onboarding.html', tenant=tenant, company=company,
+                                   csrf_token=_new_flow_csrf(), error='Escribe el nombre de tu estudio.'), 400
+        company.update({
+            'name': name,
+            'email': (request.form.get('email') or '').strip()[:254],
+            'phone': (request.form.get('phone') or '').strip()[:40],
+            'currency': request.form.get('currency') if request.form.get('currency') in ('GTQ', 'USD') else 'GTQ',
+        })
+        store.save_tenant_dict('settings', settings, tenant_id=tenant_id)
+        tenant.update({'name': name, 'logo_letter': name[0].upper(),
+                       'currency': company['currency'], 'onboarding_complete': True})
+        store.upsert('tenants', tenant)
+        return redirect(url_for('account_plan_page'))
+    return render_template('onboarding.html', tenant=tenant, company=company,
+                           csrf_token=_new_flow_csrf(), error=None)
+
+
+@app.route('/cuenta/plan')
+def account_plan_page():
+    account = saas.account_for_tenant(get_current_tenant_id())
+    if not account:
+        return redirect(url_for('settings'))
+    trial_ends_at = datetime.fromisoformat(account['trial_ends_at'])
+    remaining_seconds = max(0, (trial_ends_at - datetime.now(timezone.utc)).total_seconds())
+    days_left = ceil(remaining_seconds / 86400)
+    return render_template(
+        'cuenta_plan.html', account=account, plans=saas.PLANS, days_left=days_left,
+        billing_ready=_flow_billing_ready(),
+        csrf_token=_new_flow_csrf(),
+    )
+
+
+def _flow_billing_ready():
+    from src.recurrente import flow_billing_ready
+    return flow_billing_ready()
+
+
+@app.route('/cuenta/plan/seleccionar', methods=['POST'])
+def select_flow_plan():
+    _check_flow_csrf()
+    plan = (request.form.get('plan') or '').strip()
+    account = saas.select_trial_plan(get_current_tenant_id(), plan)
+    if not account:
+        abort(409)
+    return redirect(url_for('account_plan_page'))
+
+
+@app.route('/cuenta/plan/checkout', methods=['POST'])
+def flow_billing_checkout():
+    _check_flow_csrf()
+    tenant_id = get_current_tenant_id()
+    account = saas.account_for_tenant(tenant_id)
+    if (not account or account.get('status') != 'trialing'
+            or not saas.trial_expired(account)):
+        abort(409)
+    if not _flow_billing_ready():
+        return redirect(url_for('account_plan_page'))
+    plan = account.get('plan')
+    if not saas.reserve_checkout_plan(tenant_id, plan):
+        return redirect(url_for('account_plan_page'))
+    from src import recurrente
+    result = recurrente.create_flow_subscription_checkout(
+        tenant_id=tenant_id,
+        email=session.get('user_email'),
+        plan=plan,
+        success_url=_flow_external_url('account_plan_page', checkout='return'),
+        cancel_url=_flow_external_url('account_plan_page', checkout='cancelled'),
+    )
+    if not result.get('ok'):
+        return render_template('cuenta_plan.html', account=account, plans=saas.PLANS,
+                               days_left=0, billing_ready=True,
+                               csrf_token=_new_flow_csrf(), error=result['error']), 503
+    if not saas.set_pending_checkout(tenant_id, plan, result['checkout_id']):
+        return redirect(url_for('account_plan_page'))
+    return redirect(result['checkout_url'], code=303)
+
+
+@app.route('/webhooks/recurrente', methods=['POST'])
+def flow_recurrente_webhook():
+    from src.recurrente import get_flow_checkout_subscription, verify_flow_webhook
+    raw_body = request.get_data(cache=False)
+    if not verify_flow_webhook(raw_body, request.headers):
+        return jsonify(ok=False), 401
+    try:
+        payload = json.loads(raw_body.decode('utf-8'))
+    except (UnicodeDecodeError, ValueError):
+        return jsonify(ok=False), 400
+    if not isinstance(payload, dict):
+        return jsonify(ok=False), 400
+    data = payload.get('data') if isinstance(payload.get('data'), dict) else payload
+    event_type = payload.get('event_type') or payload.get('eventType') or data.get('event_type')
+    event_id = request.headers.get('svix-id', '')
+    if event_type == 'intent.succeeded':
+        checkout = data.get('checkout')
+        checkout_id = checkout.get('id') if isinstance(checkout, dict) else None
+        account = saas.account_for_checkout(checkout_id)
+        if account:
+            expected_price = saas.PLANS[account['pending_plan']]['price_cents']
+            subscription_id = get_flow_checkout_subscription(checkout_id, expected_price)
+            if not subscription_id:
+                # Do not mark the event processed until Recurrente can confirm payment.
+                return jsonify(ok=False), 503
+            saas.apply_webhook(event_id, event_type, subscription_id, checkout_id=checkout_id)
+    elif event_type in ('subscription.past_due', 'subscription.pause', 'subscription.cancel',
+                        'subscription.unpause', 'subscription.reactivate'):
+        subscription = data.get('subscription') if isinstance(data.get('subscription'), dict) else data
+        subscription_id = subscription.get('id')
+        if isinstance(subscription_id, str):
+            saas.apply_webhook(event_id, event_type, subscription_id)
+    return jsonify(ok=True)
 
 
 # ============================================================
@@ -5109,6 +5333,38 @@ def _job_is_active(job, job_payments=None):
         _, progress, _ = compute_workflow_steps_for_job(job, tenant_id=job.get('tenant_id'))
         job = dict(job, workflow_progress=progress)
     return _job_estado_label(job, job_payments)[2] in ESTADOS_JOB_ACTIVOS
+
+
+def ensure_job_capacity(tenant_id, *, job=None, lead_id=None, force_new=False):
+    tenant = store.get('tenants', tenant_id) if tenant_id else None
+    if not tenant or not tenant.get('saas_managed'):
+        return
+    account = saas.account_for_tenant(tenant_id)
+    if not account:
+        return
+    if account.get('status') not in ('trialing', 'active', 'past_due') or saas.trial_expired(account):
+        raise PlanLimitReached('Tu prueba terminó. Elige un plan para crear trabajos.')
+    limit = saas.PLANS.get(account.get('plan'), saas.PLANS['starter'])['active_job_limit']
+    if limit is None:
+        return
+
+    jobs = store.list('jobs')
+    payments_by_job = defaultdict(list)
+    for payment in store.list('payments'):
+        payments_by_job[payment.get('job_id')].append(payment)
+    active_jobs = [item for item in jobs
+                   if _job_is_active(item, payments_by_job.get(item.get('id'), []))]
+    if lead_id and any(item.get('lead_id') == lead_id for item in active_jobs):
+        return
+    existing_id = (job or {}).get('id')
+    if existing_id and any(item.get('id') == existing_id for item in active_jobs):
+        return
+    if job and not _job_is_active(job, payments_by_job.get(existing_id, [])):
+        return
+    if not job and not force_new:
+        return
+    if len(active_jobs) >= limit:
+        raise PlanLimitReached(f'El plan Flow incluye {limit} trabajos activos. Elige Flow Studio para añadir más.')
 
 
 # Roles de cliente que un job puede tener hoy. El orden importa: es el
@@ -7008,7 +7264,7 @@ def api_admin_import_studio_ninja():
             job_dict['secondary_client_id'] = client_ids[1]
         if len(client_ids) > 2:
             job_dict['planner_client_id'] = client_ids[2]
-        store.upsert('jobs', job_dict)
+        upsert_job(job_dict)
 
         # Modelo canonico N-clientes: ya no se pierde el 4to en adelante.
         # Los campos legacy de arriba se siguen escribiendo para que nada
@@ -7091,7 +7347,7 @@ def api_admin_import_studio_ninja():
 
         job = get_job(job_id)
         job['accepted_quote_id'] = accepted_quote_id
-        store.upsert('jobs', job)
+        upsert_job(job)
 
         contract = entry.get('contract')
         if contract:
@@ -7324,8 +7580,10 @@ def email_template_sample_document(kind):
               'questionnaire': 'Cuestionario', 'gallery': 'Galería'}
     if kind not in labels:
         abort(404)
+    tenant = store.get('tenants', get_current_tenant_id()) or {}
+    recipient = 'un cliente ficticio' if tenant.get('saas_managed') else 'Kevin Lemus'
     return render_email_html(labels[kind] + ' de muestra',
-        'Este enlace corresponde a una muestra de correo para Kevin Lemus.\n\n'
+        f'Este enlace corresponde a una muestra de correo para {recipient}.\n\n'
         'Los correos reales llevan el enlace del documento o la galería de cada cliente. '
         'Esta página comprueba el botón y su destino de muestra; no valida un documento real.\n\n'
         'No se crean reservas, pagos, firmas ni respuestas de clientes.')
@@ -7347,8 +7605,10 @@ def api_email_template_send_sample(template_id):
     if not recipient or not gmail_delivery.is_connected(tenant_id=tenant_id):
         return jsonify({'ok': False, 'error': 'Conecta tu Gmail para recibir las muestras'}), 400
     # Samples have no client/job IDs: they cannot change a customer's workflow.
-    demo_client = {'first_name': 'Kevin', 'last_name': 'Lemus', 'tenant_id': tenant_id}
-    demo_job = {'nombre': 'Boda de muestra de Kevin Lemus', 'boda_date': '2027-10-04',
+    tenant = store.get('tenants', tenant_id) or {}
+    first_name, last_name = ('Andrea', 'Ejemplo') if tenant.get('saas_managed') else ('Kevin', 'Lemus')
+    demo_client = {'first_name': first_name, 'last_name': last_name, 'tenant_id': tenant_id}
+    demo_job = {'nombre': f'Boda de muestra de {first_name} {last_name}', 'boda_date': '2027-10-04',
                 'location': 'Antigua Guatemala', 'tenant_id': tenant_id}
     subject = _render_message_template(template.get('asunto'), client=demo_client, job=demo_job)
     body = _render_message_template(template.get('cuerpo'), client=demo_client, job=demo_job)
@@ -8961,7 +9221,7 @@ def api_reconcile_studio_ninja_jobs():
             changes['secondary_client_id'] = {'antes': None, 'despues': cid2}
 
         if changes:
-            store.upsert('jobs', job)
+            upsert_job(job)
             updated.append({'job_id': job_id, 'changes': changes})
         else:
             unchanged.append(job_id)
@@ -9950,7 +10210,7 @@ def api_fix_secondary_clients():
                 'created': job.get('created') or date.today().isoformat(),
             }
             job[field] = c['id']
-            store.upsert('jobs', job)
+            upsert_job(job)
         c['first_name'] = item['first_name']
         c['last_name'] = item['last_name']
         c['email'] = item.get('email') or ''
@@ -9970,7 +10230,7 @@ def api_fix_secondary_clients():
             continue
         renamed.append({'job_id': job['id'], 'antes': job.get('nombre'), 'despues': item['nombre']})
         job['nombre'] = item['nombre']
-        store.upsert('jobs', job)
+        upsert_job(job)
 
     # Kevin: "Location debe contener unicamente informacion de ubicacion...
     # debe revisarse la fuente de datos, no simplemente esconder esa
@@ -9987,7 +10247,7 @@ def api_fix_secondary_clients():
             continue
         ubicaciones.append({'job_id': job['id'], 'antes': job.get('location'), 'despues': nueva})
         job['location'] = nueva
-        store.upsert('jobs', job)
+        upsert_job(job)
 
     removed = []
     for slug in data.get('remove_slugs') or []:
@@ -10001,7 +10261,7 @@ def api_fix_secondary_clients():
         # manda, y .update() nunca toca keys ausentes. Hay que poner el
         # valor en None explicitamente para que de verdad se desvincule.
         job['secondary_client_id'] = None
-        store.upsert('jobs', job)
+        upsert_job(job)
         store.delete('clients', cid)
         removed.append(job['id'])
 
@@ -16188,6 +16448,14 @@ def pagina_no_encontrada(_e):
     if request.path.startswith('/api/'):
         return jsonify({'ok': False, 'error': 'No encontrado'}), 404
     return render_template('404.html'), 404
+
+
+@app.errorhandler(PlanLimitReached)
+def limite_del_plan(e):
+    if request.path.startswith('/api/'):
+        return jsonify({'ok': False, 'error': str(e),
+                        'upgrade_url': url_for('account_plan_page')}), 402
+    return redirect(url_for('account_plan_page', error='job_limit'))
 
 
 @app.errorhandler(Exception)
