@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}Ayuda y tutoriales · Flow CRM{% endblock %}
+{% block topbar_title %}Ayuda y tutoriales{% endblock %}
+{% block head_styles %}
+<link rel="stylesheet" href="{{ url_for('static', filename='flow-tutorials.css', v='20261204') }}">
+{% endblock %}
+
+{% block content %}
+{% set lesson = lessons[selected] %}
+<section class="sn-page flow-tutorials">
+  <div class="sn-page-head">
+    <h1 class="sn-page-title">Ayuda y tutoriales</h1>
+    <a class="sn-btn" href="{{ url_for('settings') }}">Volver a Configuración</a>
+  </div>
+  <div class="flow-tutorials-grid">
+    <article class="flow-tutorial-player" aria-labelledby="flow-lesson-title">
+      <video id="flow-lesson-video" controls playsinline preload="none" aria-labelledby="flow-lesson-title"
+             src="{{ url_for('flow_tutorial_media', variant='horizontal', lesson=selected) }}"
+             poster="{{ url_for('flow_tutorial_media', variant='poster', lesson=selected) }}"
+             data-vertical-src="{{ url_for('flow_tutorial_media', variant='vertical', lesson=selected) }}"
+             data-vertical-poster="{{ url_for('flow_tutorial_media', variant='poster-vertical', lesson=selected) }}">
+        <a href="{{ url_for('flow_tutorial_media', variant='horizontal', lesson=selected) }}">Abrir el video</a>
+      </video>
+      <div class="flow-tutorial-description">
+        <h2 id="flow-lesson-title">{{ lesson[0] }}</h2>
+        <p>{{ lesson[1] }}</p>
+      </div>
+    </article>
+    <nav class="flow-tutorial-lessons" aria-label="Videos tutoriales">
+      {% for key, item in lessons.items() %}
+      <a href="{{ url_for('flow_tutorial_library', video=key) }}"{% if key == selected %} aria-current="page"{% endif %}>
+        <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 11 7-11 7V5Z" stroke-width="1.75" stroke-linejoin="round"/></svg>
+        <span>{{ item[0] }}</span>
+        <span class="flow-tutorial-duration">{{ item[2] }}</span>
+      </a>
+      {% endfor %}
+    </nav>
+  </div>
+</section>
+<script src="{{ url_for('static', filename='flow-tutorials.js', v='20261204') }}" defer></script>
+{% endblock %}

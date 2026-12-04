@@ -2,8 +2,24 @@
 {% block title %}Dashboard · {{ current_tenant.name }}{% endblock %}
 {% block header %}Dashboard{% endblock %}
 {% block topbar_title %}Dashboard{% endblock %}
+{% block head_styles %}
+{% if tutorial_csrf %}<link rel="stylesheet" href="{{ url_for('static', filename='flow-tutorials.css', v='20261204') }}">{% endif %}
+{% endblock %}
 
 {% block content %}
+{% if tutorial_csrf %}
+<aside class="flow-tutorial-welcome" aria-labelledby="flow-tutorial-welcome-title">
+  <form method="post" action="{{ url_for('dismiss_flow_tutorial_welcome') }}">
+    <input type="hidden" name="csrf_token" value="{{ tutorial_csrf }}">
+    <button type="submit" class="sn-btn sn-btn-icon flow-tutorial-close" aria-label="Cerrar sugerencia de tutoriales">
+      <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-width="2" d="m6 6 12 12M18 6 6 18"/></svg>
+    </button>
+  </form>
+  <h2 id="flow-tutorial-welcome-title">Empieza con Flow</h2>
+  <p>Configura tu cuenta y crea tu primer trabajo con seis videos cortos.</p>
+  <a class="sn-btn sn-btn-primary" href="{{ url_for('flow_tutorial_library') }}">Ver tutoriales</a>
+</aside>
+{% endif %}
 <style>
 .dashboard-year-picker{margin:12px 0;color:var(--sn-muted);font-size:13px}.dashboard-year-picker summary{cursor:pointer;width:max-content;padding:8px 0;color:var(--sn-ink)}.dashboard-year-picker p{max-width:60ch}.dashboard-year-picker #dashboard-year-options{display:flex;gap:16px;flex-wrap:wrap;margin:12px 0}.dashboard-year-picker label{display:flex;gap:8px;align-items:center;cursor:pointer;min-height:36px}.dashboard-year-picker input{accent-color:var(--sn-green)}
 

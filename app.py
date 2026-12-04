@@ -30,7 +30,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__)))
 from src.workflow import WorkflowEngine, LEAD_WORKFLOW, PRODUCTION_WORKFLOW
 from src.workflow.models import StepStatus, WorkflowStatus, TriggerType
 from src.storage import store, log_security_event, TenantMismatchError, _lock_for_path
-from src import currencies, saas
+from src import currencies, flow_tutorials, saas
 from src import public_links, public_tokens, quote_numbering
 from src.contract_templates import STANDARD_CLAUSES, contract_is_signed, validated_clauses
 from src.travel import TravelService, public_venue_catalog
@@ -3736,16 +3736,16 @@ def logout():
     return redirect(url_for('login_page'))
 
 
-def _new_flow_csrf():
+def _new_flow_csrf(*, session_key='flow_csrf'):
     import secrets
     token = secrets.token_urlsafe(24)
-    session['flow_csrf'] = token
+    session[session_key] = token
     return token
 
 
-def _check_flow_csrf():
+def _check_flow_csrf(*, session_key='flow_csrf'):
     supplied = request.form.get('csrf_token', '')
-    expected = session.pop('flow_csrf', '')
+    expected = session.pop(session_key, '')
     if not expected or not hmac.compare_digest(supplied, expected):
         abort(403)
 
@@ -4522,7 +4522,11 @@ def dashboard():
 
     total_unpaid = total_pending + total_late
 
+    tutorial_csrf = None
+    if flow_tutorials.show_welcome(getattr(g, 'flow_account', None)):
+        tutorial_csrf = _new_flow_csrf(session_key='flow_tutorial_csrf')
     return render_template('dashboard.html',
+                           tutorial_csrf=tutorial_csrf,
                            today=today,
                            reporting_currency=workspace,
                            current_year=today.year,
@@ -7130,6 +7134,7 @@ def settings():
     redirect_uri = _google_redirect_uri()
 
     return render_template('settings.html',
+                          flow_tutorials_available=bool(getattr(g, 'flow_account', None) and flow_tutorials.available()),
                           company=s.get('company', {}),
                           templates=workflow_engine.list_templates(),
                           tables=[
@@ -7154,6 +7159,39 @@ def settings():
                           google_status=request.args.get('google_status'),
                           google_msg=request.args.get('google_msg'),
                           google_email_param=request.args.get('google_email'))
+
+
+@app.route('/settings/tutoriales')
+def flow_tutorial_library():
+    if not getattr(g, 'flow_account', None) or not flow_tutorials.available():
+        abort(404)
+    lessons = flow_tutorials.LESSONS
+    selected = request.args.get('video', next(iter(lessons)))
+    if selected not in lessons:
+        abort(404)
+    return render_template('flow_tutorials.html', lessons=lessons, selected=selected)
+
+
+@app.route('/settings/tutoriales/media/<variant>/<lesson>')
+def flow_tutorial_media(variant, lesson):
+    from flask import send_from_directory
+
+    if not getattr(g, 'flow_account', None) or variant not in flow_tutorials.MEDIA or lesson not in flow_tutorials.LESSONS:
+        abort(404)
+    path = flow_tutorials.MEDIA[variant].format(lesson=lesson)
+    response = send_from_directory(flow_tutorials.media_directory(), path)
+    response.headers['Cache-Control'] = 'private, max-age=3600'
+    return response
+
+
+@app.route('/settings/tutoriales/ocultar-bienvenida', methods=['POST'])
+def dismiss_flow_tutorial_welcome():
+    account = getattr(g, 'flow_account', None)
+    if not account:
+        abort(404)
+    _check_flow_csrf(session_key='flow_tutorial_csrf')
+    store.save_tenant_dict('flow_tutorial_welcome', {'dismissed': True}, tenant_id=account['tenant_id'])
+    return redirect(url_for('dashboard'), code=303)
 
 
 @app.route('/api/admin/reset-test-data', methods=['POST'])

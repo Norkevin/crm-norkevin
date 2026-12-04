@@ -107,6 +107,13 @@
       <p>Consulta tu prueba y estado de suscripción.</p>
     </a>
     {% endif %}
+    {% if flow_tutorials_available %}
+    <a class="settings-tile clickable" href="{{ url_for('flow_tutorial_library') }}">
+      <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2" stroke-width="2"/><path d="m10 9 5 3-5 3V9Z" stroke-width="2" stroke-linejoin="round"/></svg>
+      <h4>Ayuda y tutoriales</h4>
+      <p>Videos sobre la configuración, los trabajos y los pagos en Flow.</p>
+    </a>
+    {% endif %}
     <div class="settings-tile clickable" style="cursor:default;">
       <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"/></svg>
       <h4>Configuración de correo</h4>

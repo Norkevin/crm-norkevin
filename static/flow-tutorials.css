@@ -1,0 +1,87 @@
+.flow-tutorial-welcome {
+  position: fixed;
+  inset: auto 24px 24px auto;
+  z-index: 85;
+  box-sizing: border-box;
+  width: min(360px, calc(100vw - 48px));
+  padding: 22px;
+  border: 1px solid var(--flow-line);
+  border-radius: var(--sn-radius-lg);
+  background: var(--flow-surface);
+  color: var(--flow-ink);
+  box-shadow: var(--sn-shadow-hover);
+  animation: flow-tutorial-arrive .24s ease-out both;
+}
+
+.flow-tutorial-welcome h2 { margin: 0 44px 6px 0; font-size: 19px; font-weight: 750; }
+.flow-tutorial-welcome p { color: var(--flow-muted); margin: 0 0 16px; font-size: 14px; line-height: 1.55; }
+.flow-tutorial-welcome .flow-tutorial-close { position: absolute; inset: 8px 8px auto auto; width: 44px; height: 44px; border-color: transparent; }
+.flow-tutorial-welcome .flow-tutorial-close svg { width: 18px; height: 18px; }
+.flow-tutorial-welcome .sn-btn-primary { min-height: 44px; }
+
+@keyframes flow-tutorial-arrive {
+  from { opacity: 0; transform: translateY(16px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flow-tutorial-welcome { animation: none; }
+}
+
+.flow-tutorials .sn-page-head { margin-bottom: 20px; }
+.flow-tutorials-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(250px, 320px); align-items: start; gap: 20px; }
+
+.flow-tutorial-player,
+.flow-tutorial-lessons {
+  overflow: hidden;
+  border: 1px solid var(--flow-line);
+  border-radius: var(--sn-radius-lg);
+  background: var(--flow-surface);
+}
+
+.flow-tutorial-player video {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: var(--flow-sidebar);
+}
+
+.flow-tutorial-player video[data-orientation='vertical'] {
+  aspect-ratio: 9 / 16;
+  max-height: min(67dvh, 570px);
+  object-fit: contain;
+}
+
+.flow-tutorial-description { padding: 18px 20px; }
+.flow-tutorial-description h2 { color: var(--flow-ink); font-size: 19px; font-weight: 700; margin: 0 0 5px; }
+.flow-tutorial-description p { color: var(--flow-muted); font-size: 14px; margin: 0; }
+
+.flow-tutorial-lessons { padding: 7px; }
+.flow-tutorial-lessons a {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  padding: 8px 10px;
+  border-radius: var(--sn-radius-sm);
+  color: var(--flow-ink);
+  font-weight: 650;
+  font-size: 13px;
+  text-decoration: none;
+}
+
+.flow-tutorial-lessons a:hover,
+.flow-tutorial-lessons a[aria-current] { background: var(--flow-blue-soft); }
+.flow-tutorial-lessons a[aria-current] { color: var(--flow-blue-text); }
+.flow-tutorial-lessons a:focus-visible { outline: 2px solid var(--flow-blue); outline-offset: -2px; }
+.flow-tutorial-lessons svg { width: 16px; height: 16px; }
+.flow-tutorial-duration { color: var(--flow-muted); font-variant-numeric: tabular-nums; font-weight: 500; }
+
+@media (max-width: 1020px) {
+  .flow-tutorials-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 760px) {
+  .flow-tutorial-welcome { inset: auto 12px calc(72px + env(safe-area-inset-bottom)) auto; width: min(360px, calc(100vw - 24px)); }
+}
