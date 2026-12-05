@@ -46,7 +46,7 @@ def test_receipt_uses_existing_template_even_with_an_outstanding_invoice_balance
 
 def test_partial_payment_can_send_a_receipt_and_still_request_the_balance(auth_client):
     import app as crm
-    first, _ = setup_invoice(crm, paid=0)
+    first, second = setup_invoice(crm, paid=0)
     job_id = crm.store.get('payments', first)['job_id']
     recorded = auth_client.post(f'/api/jobs/{job_id}/record-payment', json={'amount': 2000, 'fecha_pago': '2026-10-31'})
     assert recorded.status_code == 200
@@ -56,7 +56,7 @@ def test_partial_payment_can_send_a_receipt_and_still_request_the_balance(auth_c
     assert 'está pagada' not in receipt.json['body']
     html = auth_client.get(f'/invoices/{first}').text
     assert f'sendPaymentReceipt("{first}")' in html
-    assert f'sendInvoice("{first}")' in html
+    assert f'sendInvoice("{second}")' in html
     assert 'Registrar pago' in html
     assert 'Generar link de pago' in html
 

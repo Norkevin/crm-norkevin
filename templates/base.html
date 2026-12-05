@@ -873,7 +873,7 @@ async function saveReceivedPayment(event, jobId, paymentId, amount, fechaPago) {
   button.textContent = 'Guardando…';
   try {
     var url = jobId ? '/api/jobs/' + jobId + '/record-payment' : '/api/payments/' + paymentId + '/pay';
-    await apiPost(url, {amount: amount, fecha_pago: fechaPago});
+    await apiPost(url, {amount: amount, fecha_pago: fechaPago, payment_id: paymentId});
     button.textContent = 'Pago registrado';
     location.reload();
   } catch (err) {

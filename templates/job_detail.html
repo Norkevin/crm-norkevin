@@ -1325,7 +1325,7 @@ function openRecordPayment(id, amount) {
   document.getElementById('payment-modal').showModal();
 }
 function submitRecordPayment(event) {
-  return saveReceivedPayment(event, JOB_ID, null,
+  return saveReceivedPayment(event, JOB_ID, document.getElementById('payment-id').value,
     document.getElementById('payment-amount').value, document.getElementById('payment-date').value);
 }
 function sendQuote(id) { reviewDocumentEmail('quote', id); }

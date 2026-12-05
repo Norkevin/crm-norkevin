@@ -2,6 +2,14 @@
 import os
 from app import app, store, _canonical_jobs, _job_payment_summary, _job_is_active
 
+# La solicitud, si la dejó el operador, incluye una copia de las cuotas revisadas.
+if os.environ.get('CRM_DATA_DIR'):
+    from tools.repartir_abono_anterior import apply_requested_repair
+    try:
+        apply_requested_repair(store.data_dir)
+    except (OSError, ValueError, KeyError, TypeError):
+        app.logger.exception('No se pudo aplicar el ajuste de cuotas solicitado.')
+
 # No seeds or development login in production. Existing CRM jobs keep their IDs.
 if (os.environ.get('FLOW_TEAMS_ENABLED', '1') == '1'
         and app.secret_key != 'norkevin-crm-dev-secret-change-me'

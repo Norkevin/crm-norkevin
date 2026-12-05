@@ -102,13 +102,7 @@ def test_surplus_spreads_evenly_across_all_remaining_installments(auth_client):
 
 
 def test_two_separate_payments_each_apply_correctly_including_earlier_credit(auth_client):
-    """3 cuotas de Q10,000 (total Q30,000). Primer pago Q12,000: cuota 1
-    Pagada por Q12,000, sobrante Q2,000 repartido entre cuotas 2 y 3
-    (Q1,000 cada una -> quedan en Q9,000). Segundo pago Q8,000 (menos que
-    el saldo actual de la cuota 2, que ya es Q9,000 por el credito
-    anterior): debe ser un abono PARCIAL sobre esos Q9,000, no marcarla
-    Pagada -- confirma que el saldo se calcula sobre el monto ACTUAL de la
-    fila, no sobre su original_amount menos paid_amount."""
+    """Se aplica la diferencia sobre el saldo actual incluso tras un sobrepago."""
     import app as app_module
     jid, _ = _make_job_with_payments(app_module, [10000, 10000, 10000])
 
@@ -121,10 +115,8 @@ def test_two_separate_payments_each_apply_correctly_including_earlier_credit(aut
     auth_client.post(f'/api/jobs/{jid}/record-payment', json={'amount': 8000, 'fecha_pago': '2026-02-01'})
     rows = _payments_for(app_module, jid)
     assert rows[0]['status'] == 'Pagado' and rows[0]['amount'] == 12000
-    assert rows[1]['status'] == 'Pendiente', 'Q8,000 no alcanza a cubrir el saldo actual de Q9,000 -- sigue pendiente'
-    assert rows[1]['amount'] == 1000, 'saldo restante: 9000 - 8000 = 1000'
-    assert rows[1]['paid_amount'] == 8000
-    assert rows[2]['status'] == 'Pendiente' and rows[2]['amount'] == 9000, 'la cuota 3 no se toca en el segundo pago'
+    assert rows[1]['status'] == 'Pagado' and rows[1]['amount'] == rows[1]['paid_amount'] == 8000
+    assert rows[2]['status'] == 'Pendiente' and rows[2]['amount'] == 10000
 
     total_original = sum(app_module._row_original_amount(r) for r in rows)
     assert total_original == 30000, 'el total del contrato jamas cambia'
@@ -234,38 +226,120 @@ def test_invoice_view_shows_partial_badge_on_every_credited_row(auth_client):
 
 
 def test_job_detail_muestra_abonado_directo_pero_no_inventa_uno_por_credito(auth_client):
-    """P1.4b: job_detail.html debe aclarar 'de Q{original} (abonado Q{X})'
-    en cuotas parciales, usando el campo paid_amount TAL CUAL (igual que
-    _row_paid_amount) -- nunca 'original_amount - amount', porque esa resta
-    tambien cuenta el credito recibido de otra cuota sobrepagada como si
-    fuera un abono directo en esta fila (el mismo bug que _apply_payment_
-    sequentially ya documenta y evita).
-
-    Escenario: 3 cuotas de Q10,000. Primer pago Q12,000 -> cuota 1 Pagada,
-    cuotas 2 y 3 reciben Q1,000 de CREDITO cada una (sin abono directo,
-    paid_amount sigue en 0) y quedan en Q9,000. Segundo pago Q8,000 sobre
-    la cuota 2 (que ahora debe Q9,000) -> abono PARCIAL directo: queda en
-    Q1,000 con paid_amount=8,000.
-
-    La cuota 2 debe mostrar 'de Q10,000.00' y '(abonado Q8,000.00)' (pago
-    directo real). La cuota 3 debe mostrar 'de Q10,000.00' SIN ningun
-    '(abonado ...)' -- solo recibio credito, nunca un pago directo; si el
-    template todavia calculara con la resta, mostraria incorrectamente
-    '(abonado Q1,000.00)' ahi tambien."""
-    import app as app_module
-    jid, ids = _make_job_with_payments(app_module, [10000, 10000, 10000])
-
-    auth_client.post(f'/api/jobs/{jid}/record-payment', json={'amount': 12000, 'fecha_pago': '2026-01-01'})
-    auth_client.post(f'/api/jobs/{jid}/record-payment', json={'amount': 8000, 'fecha_pago': '2026-02-01'})
-
-    rows = _payments_for(app_module, jid)
-    assert rows[1]['amount'] == 1000 and rows[1]['paid_amount'] == 8000
-    assert rows[2]['amount'] == 9000 and not rows[2].get('paid_amount'), 'cuota 3 solo tiene credito, ningun abono directo'
-
-    resp = auth_client.get(f'/jobs/{jid}')
-    assert resp.status_code == 200
-    html = resp.get_data(as_text=True)
-
+    """El abono de la última cuota y el crédito anterior se muestran por separado."""
+    import app as crm
+    jid, ids = _make_job_with_payments(crm, [10000, 10000, 10000])
+    url = f'/api/jobs/{jid}/record-payment'
+    auth_client.post(url, json={'amount': 12000})
+    rows = _payments_for(crm, jid)
+    assert rows[1]['amount'] == 9000 and not rows[1].get('paid_amount')
+    assert '(abonado Q1,000.00)' not in auth_client.get(f'/jobs/{jid}').get_data(as_text=True)
+    # Seleccionar una fila identifica la factura. Se cobra primero la cuota abierta más próxima.
+    auth_client.post(url, json={'amount': 9000, 'payment_id': ids[-1]})
+    auth_client.post(url, json={'amount': 8000, 'payment_id': ids[-1]})
+    rows = _payments_for(crm, jid)
+    assert rows[1]['status'] == 'Pagado' and rows[1]['paid_amount'] == 9000
+    assert rows[2]['amount'] == 1000 and rows[2]['paid_amount'] == 8000
+    html = auth_client.get(f'/jobs/{jid}').get_data(as_text=True)
     assert 'de Q10,000.00' in html
-    assert '(abonado Q8,000.00)' in html, 'la cuota con abono DIRECTO debe mostrar cuanto se abono'
-    assert '(abonado Q1,000.00)' not in html, 'la cuota que solo recibio credito NO debe mostrar un abono inventado'
+    assert '(abonado Q8,000.00)' in html
+
+
+def test_proposal_underpayment_updates_job_and_invoice(auth_client):
+    import app as crm
+    jid, ids = _make_job_with_payments(crm, [2750, 2750])
+    crm.store.upsert('quotes', dict(id='q1', tenant_id='tenant-norkevin', status='Aceptada'))
+    before = [crm.store.get('payments', pid) for pid in ids]
+    # En el pedido real, la fecha editada de la primera cuota es posterior a la segunda.
+    for row, due in zip(before, ['2027-06-01', '2027-05-24']):
+        row['due_date'] = due
+        crm.store.upsert('payments', dict(row, payment_link_url='https://example.invalid/old'))
+    crm._crear_schedule('tenant-norkevin', jid, 'q1', total_plan=5500, cuotas=2,
+                        suma_cuotas=5500, payment_ids=ids)
+    response = auth_client.post(f'/api/jobs/{jid}/record-payment',
+                                json=dict(amount=2250, payment_id=ids[0], fecha_pago='2026-12-04'))
+    assert response.status_code == 200
+    rows = [crm.store.get('payments', pid) for pid in ids]
+    assert [(r['id'], r['due_date']) for r in rows] == [(r['id'], r['due_date']) for r in before]
+    assert [(r['status'], r['amount']) for r in rows] == [('Pagado', 2250), ('Pendiente', 3250)]
+    assert all(not r.get('payment_link_url') for r in rows)
+    summary = crm._job_payment_summary(crm.get_job(jid), rows)
+    assert [summary[k] for k in ('total', 'pagado', 'pendiente', 'cuotas_pagadas', 'cuotas',
+                                 'proximo_pago_monto')] == [5500, 2250, 3250, 1, 2, 3250]
+    doc = crm._invoice_document(ids[0], tenant_id='tenant-norkevin')
+    assert {r['posicion']: r['monto'] for r in doc['filas_pago']} == {'Pago 1/2': 2250, 'Pago 2/2': 3250}
+    assert summary['proximo_pago_fecha'] == '2027-05-24'
+    assert auth_client.post(f'/api/jobs/{jid}/record-payment', json=dict(amount=2250, payment_id=ids[0])).status_code == 400
+
+
+def test_underpayment_shared_in_cents_and_does_not_touch_another_invoice(auth_client):
+    import app as crm
+    jid, ids = _make_job_with_payments(crm, [2750, 1000, 1500])
+    separate = dict(crm.store.get('payments', ids[1]), id='separate', quote_id='other', amount=800)
+    crm.store.upsert('payments', separate)
+    for pid in ids:
+        row = crm.store.get('payments', pid)
+        crm.store.upsert('payments', dict(row, original_amount=None))
+    response = auth_client.post(f'/api/jobs/{jid}/record-payment', json=dict(amount=2249.99, payment_id=ids[0]))
+    assert response.status_code == 200
+    rows = [crm.store.get('payments', pid) for pid in ids]
+    assert [r['amount'] for r in rows] == [2249.99, 1250, 1750.01]
+    assert [r['original_amount'] for r in rows] == [2750, 1000, 1500]
+    assert crm.store.get('payments', 'separate') == separate
+
+
+def test_credit_reaches_larger_rows_and_keeps_last_cent_due(auth_client):
+    import app as crm
+    jid, ids = _make_job_with_payments(crm, [1000, 900, 10])
+    url = f'/api/jobs/{jid}/record-payment'
+    assert auth_client.post(url, json=dict(amount=1909.99)).status_code == 200
+    rows = [crm.store.get('payments', pid) for pid in ids]
+    assert [r['amount'] for r in rows] == [1909.99, 0.01, 0]
+    assert rows[1]['status'] == 'Pendiente'
+    assert auth_client.post(url, json=dict(amount=0.01)).status_code == 200
+    assert crm.get_job(jid)['price_paid'] == 1910
+
+
+def test_repair_existing_abono_is_scoped_and_idempotent(auth_client):
+    import app as crm
+    from tools.repartir_abono_anterior import reconcile
+
+    jid, ids = _make_job_with_payments(crm, [2750, 2750])
+    crm._crear_schedule('tenant-norkevin', jid, 'q1', total_plan=5500, cuotas=2,
+                        suma_cuotas=5500, payment_ids=ids)
+    first = crm.store.get('payments', ids[0])
+    first.update(amount=500, paid_amount=2250, paid_date='2026-12-04', fecha_pago='2026-12-04')
+    crm.store.upsert('payments', first)
+    preview = reconcile('tenant-norkevin', 'q1')
+    assert preview['ajustes'] == 2 and crm.store.get('payments', ids[0]) == first
+    assert reconcile('tenant-norkevin', 'q1', apply=True) == preview
+    after = _payments_for(crm, jid)
+    assert [(r['amount'], r['status']) for r in after] == [(2250, 'Pagado'), (3250, 'Pendiente')]
+    assert after[0]['paid_date'] == first['paid_date']
+    assert reconcile('tenant-norkevin', 'q1', apply=True)['ajustes'] == 0
+    assert _payments_for(crm, jid) == after
+
+
+def test_startup_repair_requires_the_reviewed_rows(auth_client, tmp_path):
+    import json
+    import pytest
+    import app as crm
+    from tools.repartir_abono_anterior import apply_requested_repair
+
+    tenant = 'tenant-norkevin'
+    jid, ids = _make_job_with_payments(crm, [2750, 2750])
+    crm._crear_schedule(tenant, jid, 'q1', total_plan=5500, cuotas=2, suma_cuotas=5500, payment_ids=ids)
+    row = crm.store.get('payments', ids[0])
+    crm.store.upsert('payments', dict(row, amount=500, paid_amount=2250, paid_date='2026-12-01'))
+    before = [crm.store.get('payments', pid) for pid in ids]
+    request = tmp_path / 'repartir-abono-pendiente.json'
+    request.write_text(json.dumps(dict(cuenta=tenant, cotizacion='q1', antes=[])))
+    with pytest.raises(ValueError, match='cambiaron'):
+        apply_requested_repair(tmp_path)
+    assert before == [crm.store.get('payments', pid) for pid in ids]
+    request.write_text(json.dumps(dict(cuenta=tenant, cotizacion='q1', antes=before)))
+    apply_requested_repair(tmp_path)
+    apply_requested_repair(tmp_path)
+    assert not request.exists()
+    assert json.loads(request.with_suffix('.aplicado.json').read_text())['antes'] == before
+    assert [crm.store.get('payments', pid)['amount'] for pid in ids] == [2250, 3250]

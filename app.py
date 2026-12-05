@@ -8,7 +8,7 @@ import re
 import hmac
 import hashlib
 import json
-from math import ceil
+from math import ceil, isfinite
 import time
 import threading
 import logging
@@ -6764,7 +6764,7 @@ def _row_saldo_vivo(row):
     """Cuanto le queda debiendo el cliente en ESTA cuota, ahora mismo.
 
     Es 'amount', no 'original_amount - paid_amount'. La diferencia es real y
-    ya mordio una vez: _apply_payment_sequentially() reparte un sobrepago
+    ya mordio una vez: _apply_installment_receipt() reparte un sobrepago
     entre las cuotas siguientes bajando su 'amount' (y marcandolas 'Pagado'
     cuando llega a cero) SIN tocar 'paid_amount' -- porque ese credito no es
     dinero recibido en esa cuota, es saldo trasladado. Calcular el saldo
@@ -6938,7 +6938,6 @@ def _invoice_document(invoice_id, *, tenant_id=None, payment_rows=None):
     filas = []
     proximo = None
     for fila in schedule:
-        importe = _row_original_amount(fila)
         cobrado = _row_paid_amount(fila)
         saldo = _row_saldo_vivo(fila)
         vence = fila.get('due_date') or ''
@@ -6990,7 +6989,7 @@ def _invoice_document(invoice_id, *, tenant_id=None, payment_rows=None):
             # 'nota' se conserva por compatibilidad con consumidores previos
             # de esta estructura, en minusculas y sin acentos como estaba.
             'nota': f'{posicion} · {etiqueta_fila.lower()}',
-            'monto': importe if pagada_completa else saldo,
+            'monto': cobrado if pagada_completa else saldo,
         })
 
     # El desglose de la factura sale del SNAPSHOT COMERCIAL de la cotizacion
@@ -8878,138 +8877,127 @@ def _row_paid_amount(row):
     return round(float(row.get('amount') or 0), 2) if row.get('status') == 'Pagado' else 0.0
 
 
-def _apply_payment_sequentially(job_id, amount_received, paid_date):
-    """Aplica un pago a la cuota pendiente mas proxima por vencer.
+def _open_installments(job, payment_id=None, *, selected_first=False):
+    """Cuotas abiertas de la factura elegida en orden de cobro."""
+    schedules = _job_schedules(job['id'])
+    inactive_ids = {pid for schedule in schedules if schedule.get('status') != SCHEDULE_ACTIVE
+                    for pid in schedule.get('payment_ids') or []}
+    active_plans = {pid: (schedule['id'], index) for schedule in schedules if schedule.get('status') == SCHEDULE_ACTIVE
+                    for index, pid in enumerate(schedule.get('payment_ids') or [])}
+    payments = list_payments(job.get('tenant_id'))
+    selected = next((p for p in payments if p['id'] == payment_id), None)
+    currency = _currency_for(selected or job)
+    pending = sorted((p for p in payments
+                      if p.get('job_id') == job['id'] and p.get('tipo') != 'team_payment'
+                      and (p['id'] not in inactive_ids or p['id'] in active_plans)
+                      and _currency_for(p) == currency and _row_saldo_vivo(p) > 0),
+                     key=lambda p: p.get('due_date') or '')
+    def plan(row):
+        return (active_plans.get(row['id'], (None,))[0] or row.get('quote_id') or row.get('invoice_group_id')
+                or row.get('invoice_id') or row['id'])
 
-    Kevin (version final, confirmada): si el cliente paga MAS de lo que
-    esa cuota pedia, la cuota se marca Pagada por el monto REAL recibido
-    (aunque sea mayor a lo que pedia originalmente), y el sobrante se
-    reparte EN PARTES IGUALES entre TODAS las demas cuotas pendientes,
-    reduciendo lo que cada una debe. Si paga MENOS, es un abono parcial
-    normal (sin sobrante que repartir).
-
-    'original_amount' es el monto fijo del contrato para esa cuota y NUNCA
-    se toca -- se usa solo para el Subtotal de la factura (que siempre
-    debe sumar el total del contrato). 'amount' SI cambia: para una cuota
-    Pagada muestra lo realmente recibido; para una cuota pendiente muestra
-    el saldo actual (despues de abonos directos o credito de otras
-    cuotas). Devuelve la lista de filas que se tocaron."""
-    from datetime import datetime as _dt
-
-    amount_received = round(float(amount_received or 0), 2)
-    if amount_received <= 0:
+    if not pending or (payment_id and selected not in pending):
         return []
+    group = plan(selected or pending[0])
+    rows = [p for p in pending if plan(p) == group]
+    if rows[0]['id'] in active_plans:
+        rows.sort(key=lambda row: active_plans[row['id']][1])
+    if selected_first and selected:
+        rows.remove(selected)
+        rows.insert(0, selected)
+    return rows
 
-    currency = _currency_for(get_job(job_id) or {})
-    pending = sorted(
-        [p for p in store.list('payments') if p.get('job_id') == job_id
-         and p.get('status') not in ('Pagado', 'Cancelado')
-         and p.get('tipo') != 'team_payment' and _currency_for(p) == currency],
-        key=lambda p: p.get('due_date') or ''
-    )
-    if not pending:
-        return []
 
-    target = pending[0]
-    others = pending[1:]
+def _apply_installment_receipt(pending, received, paid_date):
+    """Cierra una cuota por lo recibido y reparte la diferencia en centavos.
 
-    # El saldo real de la cuota es su 'amount' ACTUAL -- ya refleja tanto
-    # abonos directos anteriores como credito recibido de otras cuotas que
-    # se sobrepagaron. Recalcularlo desde original_amount - paid_amount
-    # ignoraria ese credito (bug encontrado al probar dos pagos seguidos).
-    already_paid_on_target = _row_paid_amount(target)
-    target_balance = round(float(target.get('amount') or 0), 2)
+    Si solo queda la ultima cuota, conserva cualquier saldo en esa misma fila.
+    Para trasladar un abono anterior se pasa cero dinero nuevo.
+    """
+    target, *others = pending
+    balance = _row_saldo_vivo(target)
+    received_total = round(_row_paid_amount(target) + received, 2)
+    difference = round(balance * 100) - round(received * 100)
+    target['original_amount'] = _row_original_amount(target)
+    target.update(paid_amount=received_total, paid_date=paid_date, fecha_pago=paid_date)
+    if difference > 0 and not others:
+        target['amount'] = difference / 100
+        target['last_action'] = f'Abono parcial el {paid_date}'
+    else:
+        target.update(amount=received_total, status='Pagado', paid_at=datetime.now().isoformat(),
+                      last_action=f'Pago registrado el {paid_date}')
 
-    touched = []
-
-    if amount_received < target_balance - 0.01:
-        # No alcanza a cubrir esta cuota todavia -- abono parcial, sin
-        # sobrante que repartir en las demas.
-        target['paid_amount'] = round(already_paid_on_target + amount_received, 2)
-        target['amount'] = round(target_balance - amount_received, 2)
-        target['paid_date'] = paid_date
-        target['fecha_pago'] = paid_date
-        target['last_action'] = f'Abono parcial de {currencies.prefix(currency)}{amount_received:,.2f} el {paid_date} (saldo {currencies.prefix(currency)}{target["amount"]:,.2f})'
-        store.upsert('payments', target)
-        return [target]
-
-    # Cubre (o sobra) esta cuota -- se marca Pagada por el monto REAL
-    # recibido en total (puede ser mayor a su monto original).
-    total_received_on_target = round(already_paid_on_target + amount_received, 2)
-    target['paid_amount'] = total_received_on_target
-    target['amount'] = total_received_on_target
-    target['status'] = 'Pagado'
-    target['paid_date'] = paid_date
-    target['fecha_pago'] = paid_date
-    target['paid_at'] = _dt.now().isoformat()
-    target['last_action'] = f'Paid on {paid_date} (distribucion automatica)'
-    store.upsert('payments', target)
-    touched.append(target)
-
-    surplus = round(amount_received - target_balance, 2)
-    if surplus > 0 and others:
-        share = round(surplus / len(others), 2)
-        distributed = 0.0
-        for i, row in enumerate(others):
-            row_amount = round(float(row.get('amount') or 0), 2)
-            this_share = share
-            if i == len(others) - 1:
-                this_share = round(surplus - distributed, 2)
-            applied = min(this_share, row_amount)
-            distributed = round(distributed + applied, 2)
-            if applied <= 0:
-                continue
-            row['amount'] = round(row_amount - applied, 2)
-            row['last_action'] = f'Credito de {currencies.prefix(currency)}{applied:,.2f} aplicado el {paid_date} (sobrepago en otra cuota)'
-            if row['amount'] <= 0.01:
-                row['amount'] = 0.0
-                row['status'] = 'Pagado'
-                row['paid_date'] = paid_date
-                row['fecha_pago'] = paid_date
-                row['last_action'] = f'Saldada por credito el {paid_date}'
-            store.upsert('payments', row)
-            touched.append(row)
-
+    touched = [target]
+    # Para un sobrepago, cubrir primero los saldos menores permite repartir
+    # el credito que exceda su saldo entre todas las cuotas que aun lo admiten.
+    if difference < 0:
+        others.sort(key=_row_saldo_vivo)
+    for i, row in enumerate(others):
+        if not difference:
+            break
+        cents = round(_row_saldo_vivo(row) * 100)
+        share = abs(difference) // (len(others) - i)
+        adjustment = share if difference > 0 else -min(share, cents)
+        if not adjustment:
+            continue
+        row['original_amount'] = _row_original_amount(row)
+        row['amount'] = (cents + adjustment) / 100
+        row['last_action'] = f'Cuota ajustada por el pago del {paid_date}'
+        if not row['amount']:
+            direct = _row_paid_amount(row)
+            row.update(amount=direct, paid_amount=direct, status='Pagado',
+                       paid_date=row.get('paid_date') or paid_date, fecha_pago=row.get('fecha_pago') or paid_date,
+                       last_action=f'Saldada por credito el {paid_date}')
+        difference -= adjustment
+        touched.append(row)
+    for row in touched:
+        if row.get('payment_link_url'):
+            row.update(payment_link_url=None, payment_link_id=None, payment_link_created_at=None)
     return touched
 
 
 @app.route('/api/jobs/<job_id>/record-payment', methods=['POST'])
 def api_job_record_payment(job_id):
-    """Kevin: 'no quiero tener que modificar manualmente los pagos'. Recibe
-    UN monto para el job entero (no una cuota especifica) y lo reparte
-    automaticamente entre las cuotas pendientes en orden."""
-    job = get_job(job_id)
-    if not job:
-        return jsonify({'ok': False, 'error': 'Job no encontrado'}), 404
+    data = request.get_json(silent=True) or request.form
+    return _record_job_receipt(job_id, data, data.get('payment_id'))
 
-    data = request.json or request.form or {}
-    try:
-        amount = float(data.get('amount') or 0)
-    except (TypeError, ValueError):
-        return jsonify({'ok': False, 'error': 'monto invalido'}), 400
-    if amount <= 0:
-        return jsonify({'ok': False, 'error': 'El monto debe ser mayor a 0'}), 400
 
+def _record_job_receipt(job_id, data, payment_id, *, pay_balance=False):
     paid_date = data.get('fecha_pago') or data.get('paid_date') or datetime.now(ZoneInfo('America/Guatemala')).date().isoformat()
-    touched = _apply_payment_sequentially(job_id, amount, paid_date)
-    if not touched:
-        return jsonify({'ok': False, 'error': 'No hay cuotas pendientes para este job'}), 400
-
-    paid_total = sum(
-        _row_paid_amount(p) for p in store.list('payments')
-        if p.get('job_id') == job_id and p.get('tipo') != 'team_payment'
-    )
-    job['price_paid'] = paid_total
-    upsert_job(job)
+    with store.locked_tables('jobs', 'payment_schedules', 'payments'):
+        job = get_job(job_id)
+        if not job:
+            return jsonify({'ok': False, 'error': 'Job no encontrado'}), 404
+        pending = _open_installments(job, payment_id, selected_first=pay_balance)
+        if not pending:
+            return jsonify({'ok': False, 'error': 'No hay cuotas pendientes para este pago'}), 400
+        raw_amount = data.get('amount', data.get('monto'))
+        if raw_amount is None and pay_balance:
+            raw_amount = _row_saldo_vivo(pending[0])
+        try:
+            amount = round(float(raw_amount), 2)
+        except (TypeError, ValueError, OverflowError):
+            return jsonify(ok=False, error='Monto inválido'), 400
+        if not isfinite(amount) or amount <= 0 or not isfinite(amount * 100):
+            return jsonify(ok=False, error='El monto debe ser positivo y finito'), 400
+        touched = _apply_installment_receipt(pending, amount, paid_date)
+        store.upsert_many('payments', touched)
+        job['price_paid'] = round(sum(
+            _row_paid_amount(p) for p in list_payments(job['tenant_id'])
+            if p.get('job_id') == job_id and p.get('tipo') != 'team_payment'
+            and _currency_for(p) == _currency_for(job)
+        ), 2)
+        upsert_job(job)
 
     return jsonify({
         'ok': True,
-        'amount_applied': amount,
+        'amount_applied': amount, 'amount': amount, 'pay_id': touched[0]['id'],
+        'concepto': touched[0].get('concepto', ''),
         'rows_touched': [
             {'id': r['id'], 'status': r['status'], 'amount': r['amount'], 'paid_amount': r.get('paid_amount', 0)}
             for r in touched
         ],
-        'message': f'Q{amount:,.2f} distribuido automaticamente entre las cuotas pendientes',
+        'message': f'Pago de {currencies.prefix(_currency_for(touched[0]))}{amount:,.2f} registrado',
     })
 
 
@@ -9018,15 +9006,18 @@ def api_payment_mark_paid(pay_id):
     """Marca un pago como PAGADO (tanto para clientes como para equipo)."""
     from datetime import datetime as _dt
 
-    data = request.json or request.form
+    data = request.get_json(silent=True) or request.form
     fecha_pago = data.get('fecha_pago') or data.get('paid_date') or datetime.now(ZoneInfo('America/Guatemala')).date().isoformat()
     all_payments = store.list('payments')
-    pay = next((p for p in all_payments if p.get('id') == pay_id or p.get('invoice_id') == pay_id), None)
+    pay = _fila_de_factura(all_payments, pay_id)
     if not pay:
         return jsonify({'ok': False, 'error': 'Pago no encontrado'}), 404
 
     if pay.get('status') == 'Pagado':
         return jsonify({'ok': False, 'error': 'Ya estaba pagado'}), 400
+
+    if pay.get('job_id') and pay.get('tipo') != 'team_payment' and get_job(pay['job_id']):
+        return _record_job_receipt(pay['job_id'], data, pay['id'], pay_balance=True)
 
     if data.get('amount') or data.get('monto'):
         try:
